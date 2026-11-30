@@ -4,7 +4,7 @@
 
 ## Баги и дефекты (высокий приоритет)
 
-- [ ] **#1. `pause()` / `resume()` / `cancel()` после завершения передачи `aria2`** (`music_download/queue.py`)
+- [x] **#1. `pause()` / `resume()` / `cancel()` после завершения передачи `aria2`** (`music_download/queue.py`)
   - `Aria2Engine.download()` удаляет GID из `aria2` (`removeDownloadResult`) сразу после скачивания аудио, но во время загрузки обложки/текста и записи тегов `job.state` остаётся `RUNNING`, а `job.gid` хранит старый GID. Вызов `pause`/`cancel` в этот момент отправляет RPC к удалённому GID и падает с `Aria2Error`.
   - Решение: отслеживать активную передачу по статусу `job.progress.status not in {"complete", "error", "removed"}` и не отправлять RPC-команды после её завершения (при сохранении `job.gid` для инспекции).
 

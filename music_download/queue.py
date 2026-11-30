@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from music_download.service import DownloadService
 
 logger = logging.getLogger(__name__)
+_TERMINAL_TRANSFER_STATUSES = frozenset({"complete", "error", "removed"})
 
 
 _P = ParamSpec("_P")
@@ -93,6 +94,13 @@ class DownloadQueue:
         logger.debug("Задание добавлено: трек=%s", context.track.id)
         return job
 
+    @staticmethod
+    def _active_gid(job: DownloadJob) -> str | None:
+        """Вернуть GID активной или приостановленной передачи aria2."""
+        if job.progress is None or job.progress.status in _TERMINAL_TRANSFER_STATUSES:
+            return None
+        return job.progress.gid
+
     @_check_job
     def pause(self, job: DownloadJob) -> None:
         """Запросить паузу загрузки.
@@ -102,9 +110,10 @@ class DownloadQueue:
         :raises ValueError: Задание не принадлежит очереди или не имеет активной загрузки.
         :raises Aria2Error: Движок отклонил операцию или недоступен.
         """
-        if job.state != JobState.RUNNING or job.gid is None:
+        gid = self._active_gid(job)
+        if job.state != JobState.RUNNING or gid is None:
             raise ValueError("У задания нет активной загрузки")
-        self.service.engine.pause(job.gid)
+        self.service.engine.pause(gid)
         logger.info("Запрошена пауза трека %s", job.context.track.id)
 
     @_check_job
@@ -116,9 +125,10 @@ class DownloadQueue:
         :raises ValueError: Задание не принадлежит очереди или не приостановлено.
         :raises Aria2Error: Движок отклонил операцию или недоступен.
         """
-        if job.state != JobState.PAUSED or job.gid is None:
+        gid = self._active_gid(job)
+        if job.state != JobState.PAUSED or gid is None:
             raise ValueError("Загрузка не приостановлена")
-        self.service.engine.resume(job.gid)
+        self.service.engine.resume(gid)
         logger.info("Запрошено продолжение трека %s", job.context.track.id)
 
     @_check_job
@@ -136,8 +146,8 @@ class DownloadQueue:
         job.cancel_requested = True
         if job.state == JobState.PENDING:
             job.state = JobState.CANCELLED
-        elif job.gid:
-            self.service.engine.cancel(job.gid)
+        elif (gid := self._active_gid(job)) is not None:
+            self.service.engine.cancel(gid)
 
     def _check_cancelled(self, job: DownloadJob) -> None:
         """Прервать обработку при запросе отмены.

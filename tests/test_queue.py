@@ -135,3 +135,26 @@ def test_reentrant_run_does_not_stop_current_queue(tmp_path):
         next(queue.run(tmp_path))
     assert list(iterator) == jobs[1:]
     service.engine.__exit__.assert_called_once()
+
+
+def test_controls_do_not_call_engine_after_transfer_completes(tmp_path):
+    queue, service, jobs = setup_queue()
+    target_job = jobs[0]
+
+    def download(context, *args, on_progress, check_cancelled, **kwargs):
+        job = next(item for item in jobs if item.context is context)
+        if job is not target_job:
+            return DownloadResult(context.track, tmp_path / context.track.id)
+        on_progress(DownloadProgress("gid-0", "complete", 100, 100, 0))
+        with pytest.raises(ValueError, match="нет активной загрузки"):
+            queue.pause(job)
+        queue.cancel(job)
+        check_cancelled()
+        return DownloadResult(context.track, tmp_path / context.track.id)
+
+    service.download = download
+    list(queue.run(tmp_path))
+    assert target_job.state == JobState.CANCELLED
+    assert target_job.gid == "gid-0"
+    service.engine.pause.assert_not_called()
+    service.engine.cancel.assert_not_called()
