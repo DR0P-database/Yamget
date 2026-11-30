@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
 from yandex_music import Track
+from yandex_music.exceptions import YandexMusicError
 
 from music_download.engine import Aria2Engine, DownloadProgress
 from music_download.formats import get_download_format, select_download_info
@@ -103,7 +104,7 @@ class DownloadService:
             if check_cancelled:
                 check_cancelled()
             logger.debug("Получение метаданных трека %s", track.id)
-            metadata = self._fetch_metadata(track)
+            metadata = self._fetch_metadata(track, check_cancelled=check_cancelled)
             if check_cancelled:
                 check_cancelled()
             write_tags(temporary, context, metadata=metadata, options=options)
@@ -120,16 +121,40 @@ class DownloadService:
         return DownloadResult(track, target)
 
     @staticmethod
-    def _fetch_metadata(track: Track) -> TrackMetadata:
+    def _fetch_metadata(
+        track: Track,
+        check_cancelled: Callable[[], None] | None = None,
+    ) -> TrackMetadata:
         """Получить обложку и доступный текст песни через API.
 
+        Ошибки загрузки обложки или текста логируются и не прерывают загрузку трека.
+
         :param track: Трек с информацией о наличии обложки и текста.
-        :returns: Обложка и текст; отсутствующие данные представлены как None.
+        :param check_cancelled: Необязательная проверка отмены между запросами.
+        :returns: Обложка и текст; отсутствующие или недоступные данные представлены как None.
         """
-        cover = track.download_cover_bytes(size="400x400") if track.cover_uri else None
+        cover = None
+        if track.cover_uri:
+            try:
+                cover = track.download_cover_bytes(size="400x400")
+            except (YandexMusicError, OSError) as error:
+                logger.warning(
+                    "Не удалось загрузить обложку трека %s: %s",
+                    track.id,
+                    type(error).__name__,
+                )
+        if check_cancelled:
+            check_cancelled()
         lyrics = None
         if track.lyrics_info and track.lyrics_info.has_available_text_lyrics:
-            track_lyrics = track.get_lyrics(format_="TEXT")
-            if track_lyrics:
-                lyrics = track_lyrics.fetch_lyrics()
+            try:
+                track_lyrics = track.get_lyrics(format_="TEXT")
+                if track_lyrics:
+                    lyrics = track_lyrics.fetch_lyrics()
+            except (YandexMusicError, OSError) as error:
+                logger.warning(
+                    "Не удалось загрузить текст трека %s: %s",
+                    track.id,
+                    type(error).__name__,
+                )
         return TrackMetadata(cover=cover, lyrics=lyrics)

@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 from mutagen.id3 import ID3, WOAF
 from yandex_music import Album
+from yandex_music.exceptions import NetworkError, NotFoundError
 
 from music_download.engine import DownloadCancelled
 from music_download.models import DownloadContext, DownloadOptions, TrackMetadata
@@ -70,6 +71,72 @@ def test_fetched_metadata_reaches_tags(tmp_path, monkeypatch):
     DownloadService(Mock(), engine).download(context, tmp_path)
     assert tags.call_args.kwargs["metadata"] == TrackMetadata(cover=b"cover", lyrics="Lyrics")
     assert tags.call_args.kwargs["options"] == DownloadOptions()
+
+
+def test_cover_error_does_not_abort_download_or_lyrics(tmp_path, monkeypatch, caplog):
+    item = track()
+    item.cover_uri = "cover"
+    item.download_cover_bytes = Mock(side_effect=NetworkError("secret-url"))
+    item.lyrics_info = SimpleNamespace(has_available_text_lyrics=True)
+    item.get_lyrics = Mock(return_value=SimpleNamespace(fetch_lyrics=lambda: "Lyrics"))
+    engine = Mock()
+    engine.download.side_effect = lambda url, path, **kwargs: path.write_bytes(b"audio")
+    tags = Mock()
+    monkeypatch.setattr("music_download.service.write_tags", tags)
+
+    result = DownloadService(Mock(), engine).download(DownloadContext.from_track(item), tmp_path)
+
+    assert result.path.read_bytes() == b"audio"
+    assert tags.call_args.kwargs["metadata"] == TrackMetadata(cover=None, lyrics="Lyrics")
+    assert "NetworkError" in caplog.text
+    assert "secret-url" not in caplog.text
+
+
+def test_lyrics_error_does_not_abort_download_or_cover(tmp_path, monkeypatch, caplog):
+    item = track()
+    item.cover_uri = "cover"
+    item.download_cover_bytes = Mock(return_value=b"cover")
+    item.lyrics_info = SimpleNamespace(has_available_text_lyrics=True)
+    item.get_lyrics = Mock(side_effect=NotFoundError("missing lyrics"))
+    engine = Mock()
+    engine.download.side_effect = lambda url, path, **kwargs: path.write_bytes(b"audio")
+    tags = Mock()
+    monkeypatch.setattr("music_download.service.write_tags", tags)
+
+    result = DownloadService(Mock(), engine).download(DownloadContext.from_track(item), tmp_path)
+
+    assert result.path.read_bytes() == b"audio"
+    assert tags.call_args.kwargs["metadata"] == TrackMetadata(cover=b"cover", lyrics=None)
+    assert "NotFoundError" in caplog.text
+    assert "missing lyrics" not in caplog.text
+
+
+def test_cancel_between_cover_and_lyrics_skips_lyrics(tmp_path, monkeypatch):
+    item = track()
+    item.cover_uri = "cover"
+    cancelled = False
+
+    def download_cover(*args, **kwargs):
+        nonlocal cancelled
+        cancelled = True
+        return b"cover"
+
+    item.download_cover_bytes = Mock(side_effect=download_cover)
+    item.lyrics_info = SimpleNamespace(has_available_text_lyrics=True)
+    item.get_lyrics = Mock()
+    engine = Mock()
+    engine.download.side_effect = lambda url, path, **kwargs: path.write_bytes(b"audio")
+    monkeypatch.setattr("music_download.service.write_tags", Mock())
+
+    def check_cancelled():
+        if cancelled:
+            raise DownloadCancelled()
+
+    with pytest.raises(DownloadCancelled):
+        DownloadService(Mock(), engine).download(
+            DownloadContext.from_track(item), tmp_path, check_cancelled=check_cancelled
+        )
+    item.get_lyrics.assert_not_called()
 
 
 @pytest.mark.parametrize("container", ["m4a", "flac"])
