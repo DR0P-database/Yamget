@@ -78,8 +78,72 @@ class ProviderTests(unittest.TestCase):
         track = Track(id="1")
         self.client.tracks.return_value = [track]
         playlist = Playlist(cover=None, tracks=[TrackShort(id="1", album_id="2", timestamp="")])
-        self.assertIs(next(self.provider.resolve_playlist(playlist)).track, track)
+        entry = next(self.provider.resolve_playlist(playlist))
+        self.assertIs(entry.track, track)
+        self.assertEqual(entry.album_id, "2")
         self.client.tracks.assert_called_once_with(["1:2"])
+
+    def test_playlist_batches_missing_tracks_and_preserves_album_editions(self):
+        edition_a = Track(id="1", albums=[Album(id=10)])
+        edition_b = Track(id="1", albums=[Album(id=20)])
+        already_loaded = Track(id="3", albums=[Album(id=30), Album(id=31)])
+        playlist = Playlist(
+            cover=None,
+            tracks=[
+                TrackShort(id="1", album_id="10", timestamp=""),
+                TrackShort(id="2", timestamp=""),
+                TrackShort(id="3", album_id="31", timestamp="", track=already_loaded),
+                TrackShort(id="1", album_id="20", timestamp=""),
+            ],
+        )
+        self.client.tracks.return_value = [edition_b, edition_a]
+
+        entries = list(self.provider.resolve_playlist(playlist))
+
+        self.client.tracks.assert_called_once_with(["1:10", "2", "1:20"])
+        self.assertEqual([entry.index for entry in entries], [0, 1, 2, 3])
+        self.assertIs(entries[0].track, edition_a)
+        self.assertEqual(entries[0].album_id, "10")
+        self.assertIsNone(entries[1].track)
+        self.assertIsInstance(entries[1].error, ValueError)
+        self.assertIs(entries[2].track, already_loaded)
+        self.assertEqual(entries[2].album_id, "31")
+        self.assertIs(entries[3].track, edition_b)
+        self.assertEqual(entries[3].album_id, "20")
+
+    def test_playlist_chunks_large_batches(self):
+        shorts = [TrackShort(id=str(i), timestamp="") for i in range(105)]
+        playlist = Playlist(cover=None, tracks=shorts)
+        self.client.tracks.side_effect = lambda ids: [Track(id=item) for item in ids]
+
+        entries = list(self.provider.resolve_playlist(playlist))
+
+        self.assertEqual(len(entries), 105)
+        self.assertEqual(self.client.tracks.call_count, 2)
+        self.assertEqual(len(self.client.tracks.call_args_list[0].args[0]), 100)
+        self.assertEqual(len(self.client.tracks.call_args_list[1].args[0]), 5)
+
+    def test_playlist_batch_bad_request_falls_back_per_item(self):
+        good = Track(id="1")
+        playlist = Playlist(
+            cover=None,
+            tracks=[
+                TrackShort(id="1", timestamp=""),
+                TrackShort(id="bad", timestamp=""),
+            ],
+        )
+
+        def fetch(ids):
+            if len(ids) > 1 or ids == ["bad"]:
+                raise BadRequestError("bad id")
+            return [good]
+
+        self.client.tracks.side_effect = fetch
+
+        entries = list(self.provider.resolve_playlist(playlist))
+
+        self.assertIs(entries[0].track, good)
+        self.assertIsInstance(entries[1].error, BadRequestError)
 
     def test_empty_playlist_does_not_refetch(self):
         playlist = Playlist(cover=None, tracks=[])

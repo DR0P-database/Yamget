@@ -16,7 +16,7 @@
   - `LibraryIndex` различает файлы по паре `(track_id, album_id)`, а `select_target_path()` проверяет только `read_track_id(target)`. Из-за этого другое издание того же трека пропускается (или перезаписывает чужое издание при `--overwrite`).
   - Решение: проверять пару `(track_id, album_id)` через `read_track_source()`, при коллизии использовать суффиксы `[track_id]` и `[track_id-album_id]`.
 
-- [ ] **#4. Потеря `album_id` в плейлистах и N+1 HTTP-запросов в `resolve_playlist()`** (`music_download/providers/yandex.py`, `downloader_app/application.py`)
+- [x] **#4. Потеря `album_id` в плейлистах и N+1 HTTP-запросов в `resolve_playlist()`** (`music_download/providers/yandex.py`, `downloader_app/application.py`)
   - `PlaylistEntry` не сохраняет `TrackShort.album_id`, и `populate_queue()` передаёт `source.album_id` (`None` для плейлистов), теряя выбранное издание трека.
   - При `item.track is None` треки догружаются по одному (`self.track(item.track_id)`), вместо пакетного `client.tracks(batch)`.
   - Решение: добавить `album_id` в `PlaylistEntry`, учитывать его в `populate_queue()` (с изоляцией `ValueError` по отдельной записи) и загружать недостающие треки плейлиста батчами по 100 ID за один `POST /tracks` с fallback на поштучную загрузку при `BadRequestError`.

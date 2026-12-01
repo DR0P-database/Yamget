@@ -34,7 +34,14 @@ def populate_queue(
             continue
         if entry.track is None:
             raise ValueError(f"API не вернул трек {entry.track_id}")
-        queue.add(DownloadContext.from_track(entry.track, source.album_id), options)
+        album_id = entry.album_id if entry.album_id is not None else source.album_id
+        try:
+            context = DownloadContext.from_track(entry.track, album_id)
+        except ValueError as error:
+            failed += 1
+            report_track_error(entry.track_id, error)
+            continue
+        queue.add(context, options)
         added += 1
 
     if not added and not failed:

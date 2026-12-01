@@ -48,6 +48,26 @@ class CliApplicationTests(unittest.TestCase):
         self.assertIn("Ошибка трека 2", "\n".join(output.output))
         queue.add.assert_called_once_with(DownloadContext(track, album), options)
 
+    def test_populate_queue_uses_playlist_entry_album_and_isolates_missing_album(self):
+        first_album = Album(id=10)
+        selected_album = Album(id=20)
+        track = Track(id="1", albums=[first_album, selected_album])
+        other = Track(id="2", albums=[first_album])
+        provider = Mock()
+        provider.resolve_source.return_value = iter(
+            [
+                PlaylistEntry(0, "1", album_id="20", track=track),
+                PlaylistEntry(1, "2", album_id="999", track=other),
+            ]
+        )
+        queue = Mock()
+        options = DownloadOptions()
+        with self.assertLogs("downloader_app.output", level="ERROR") as output:
+            failed = populate_queue(queue, provider, Source(playlist_key="key"), options)
+        self.assertEqual(failed, 1)
+        self.assertIn("Ошибка трека 2", "\n".join(output.output))
+        queue.add.assert_called_once_with(DownloadContext(track, selected_album), options)
+
     def test_report_job_results(self):
         context = DownloadContext(Track(id="1"), Album())
         cases = [
