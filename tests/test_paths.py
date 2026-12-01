@@ -8,6 +8,7 @@ from downloader_app.arguments import parse_options
 from music_download.models import DownloadContext, DownloadOptions
 from music_download.paths import PathTemplate, build_target_path, select_target_path
 from music_download.service import DownloadService
+from music_download.sources import Source
 
 
 def context():
@@ -140,7 +141,7 @@ def test_collision_suffix_stays_in_nested_directory(tmp_path, monkeypatch):
     folder = tmp_path / "Artist"
     folder.mkdir()
     (folder / "Song.mp3").write_bytes(b"existing")
-    monkeypatch.setattr("music_download.tags.read_track_id", lambda path: None)
+    monkeypatch.setattr("music_download.tags.read_track_source", lambda path: None)
     assert (
         select_target_path(tmp_path, item, PathTemplate("{artist}/{title}"), ".mp3")
         == folder / "Song [123].mp3"
@@ -153,7 +154,10 @@ def test_nested_existing_track_respects_overwrite(tmp_path, monkeypatch, overwri
     target = tmp_path / "Artist/Song.mp3"
     target.parent.mkdir()
     target.write_bytes(b"original")
-    monkeypatch.setattr("music_download.tags.read_track_id", lambda path: "123")
+    monkeypatch.setattr(
+        "music_download.tags.read_track_source",
+        lambda path: Source(track_id="123", album_id="42"),
+    )
     monkeypatch.setattr("music_download.service.write_tags", Mock())
     info = Mock(codec="mp3", bitrate_in_kbps=320)
     monkeypatch.setattr(Track, "get_download_info", lambda self: [info])
@@ -225,3 +229,28 @@ def test_collision_suffix_cannot_follow_symlink_outside_root(tmp_path):
     with pytest.raises(ValueError, match="за пределы"):
         select_target_path(root, context(), PathTemplate(), ".mp3")
     assert outside.read_bytes() == b"outside"
+
+
+def test_different_album_editions_of_same_track_get_distinct_paths(tmp_path):
+    from mutagen.id3 import ID3, WOAF
+
+    first = tmp_path / "Song.mp3"
+    tags = ID3()
+    tags.add(WOAF(url="https://music.yandex.ru/album/42/track/123"))
+    tags.save(first)
+
+    second = tmp_path / "Song [123].mp3"
+    tags = ID3()
+    tags.add(WOAF(url="https://music.yandex.ru/album/99/track/123"))
+    tags.save(second)
+
+    same_edition = DownloadContext(Track(id="123", title="Song"), Album(id=42))
+    second_edition = DownloadContext(Track(id="123", title="Song"), Album(id=99))
+    third_edition = DownloadContext(Track(id="123", title="Song"), Album(id=100))
+
+    assert select_target_path(tmp_path, same_edition, PathTemplate(), ".mp3") == first
+    assert select_target_path(tmp_path, second_edition, PathTemplate(), ".mp3") == second
+    assert (
+        select_target_path(tmp_path, third_edition, PathTemplate(), ".mp3")
+        == tmp_path / "Song [123-100].mp3"
+    )

@@ -12,7 +12,7 @@
   - В `DownloadService._fetch_metadata()` ошибки `YandexMusicError` / `OSError` при получении обложки или текста не перехватываются, из-за чего уже скачанный MP3 удаляется и задание падает.
   - Решение: независимо перехватывать `(YandexMusicError, OSError)` для обложки и текста, логировать `WARNING` без тела ответа API и продолжать запись тегов без отсутствующего метаданных-поля; проверять `check_cancelled` между этапами.
 
-- [ ] **#3. Несогласованность идентичности файла: `select_target_path()` игнорирует `album_id`** (`music_download/paths.py`)
+- [x] **#3. Несогласованность идентичности файла: `select_target_path()` игнорирует `album_id`** (`music_download/paths.py`)
   - `LibraryIndex` различает файлы по паре `(track_id, album_id)`, а `select_target_path()` проверяет только `read_track_id(target)`. Из-за этого другое издание того же трека пропускается (или перезаписывает чужое издание при `--overwrite`).
   - Решение: проверять пару `(track_id, album_id)` через `read_track_source()`, при коллизии использовать суффиксы `[track_id]` и `[track_id-album_id]`.
 

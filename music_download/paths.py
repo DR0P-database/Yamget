@@ -99,22 +99,37 @@ def build_target_path(directory: Path, context: DownloadContext, template: PathT
     return target
 
 
+def _trim_utf8(value: str, limit: int) -> str:
+    return value.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+
+
 def select_target_path(
     directory: Path, context: DownloadContext, template: PathTemplate, extension: str
 ) -> Path:
-    """Добавить расширение и выбрать свободное имя либо файл того же трека.
+    """Добавить расширение и выбрать свободное имя либо файл того же трека и издания.
 
-    При конфликте используется суффикс [ID]. Если и это имя занято другим
-    или неизвестным треком, выбрасывается FileExistsError.
+    При конфликте используется суффикс [ID], а при конфликте между разными изданиями —
+    [ID-ALBUM_ID]. Если все варианты заняты другими или неизвестными файлами,
+    выбрасывается FileExistsError.
     """
-    from music_download.tags import read_track_id
+    from music_download.tags import read_track_source
 
     base = build_target_path(directory, context, template)
     track_id = str(context.track.id)
-    suffix_id = safe_name(track_id).encode("utf-8")[:40].decode("utf-8", errors="ignore")
-    for suffix in ("", f" [{suffix_id}]"):
+    album_id = str(context.album.id) if context.album.id is not None else None
+    suffix_id = _trim_utf8(safe_name(track_id), 40)
+    suffixes = ["", f" [{suffix_id}]"]
+    if album_id is not None:
+        short_track = _trim_utf8(safe_name(track_id), 20)
+        short_album = _trim_utf8(safe_name(album_id, "unknown"), 20)
+        suffixes.append(f" [{short_track}-{short_album}]")
+
+    for suffix in suffixes:
         target = base.with_name(f"{base.name}{suffix}{extension}")
         ensure_inside(directory, target)
-        if not target.exists() or read_track_id(target) == track_id:
+        if not target.exists():
+            return target
+        existing = read_track_source(target)
+        if existing is not None and (existing.track_id, existing.album_id) == (track_id, album_id):
             return target
     raise FileExistsError(f"Файл занят другим или неизвестным треком: {target}")

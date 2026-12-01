@@ -10,6 +10,7 @@ from yandex_music.exceptions import NetworkError, NotFoundError
 from music_download.engine import DownloadCancelled
 from music_download.models import DownloadContext, DownloadOptions, TrackMetadata
 from music_download.service import DownloadService
+from music_download.sources import Source
 from music_download.tags import read_track_id
 
 
@@ -149,28 +150,57 @@ def test_unsupported_download_container_fails_before_transfer(tmp_path, containe
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("existing_id, expected", [("1", "Track.mp3"),
-                                                   ("2", "Track [1].mp3"),
-                                                   (None, "Track [1].mp3")])
-def test_filename_collision_uses_metadata(tmp_path, monkeypatch, existing_id, expected):
+@pytest.mark.parametrize(
+    "existing_id, existing_album, expected",
+    [
+        ("1", "9", "Track.mp3"),
+        ("1", "42", "Track [1].mp3"),
+        ("2", "9", "Track [1].mp3"),
+        (None, None, "Track [1].mp3"),
+    ],
+)
+def test_filename_collision_uses_metadata(
+    tmp_path, monkeypatch, existing_id, existing_album, expected
+):
     original = tmp_path / "Track.mp3"
     if existing_id is None:
         original.write_bytes(b"unknown")
     else:
         tags = ID3()
-        tags.add(WOAF(url=f"https://music.yandex.ru/album/9/track/{existing_id}"))
+        tags.add(WOAF(url=f"https://music.yandex.ru/album/{existing_album}/track/{existing_id}"))
         tags.save(original)
     before = original.read_bytes()
     engine = Mock()
     engine.download.side_effect = lambda url, path, **kwargs: path.write_bytes(b"audio")
     monkeypatch.setattr("music_download.service.write_tags", Mock())
     service = DownloadService(Mock(), engine)
-    result = service.download(DownloadContext.from_track(track()), tmp_path, DownloadOptions(overwrite=True))
+    context = DownloadContext(track(), Album(id=9))
+    result = service.download(context, tmp_path, DownloadOptions(overwrite=True))
     assert result.path.name == expected
-    if existing_id != "1":
+    if (existing_id, existing_album) != ("1", "9"):
         assert original.read_bytes() == before
     else:
         assert result.path.read_bytes() == b"audio"
+
+
+def test_different_album_edition_is_not_skipped(tmp_path, monkeypatch):
+    existing = tmp_path / "Track.mp3"
+    tags = ID3()
+    tags.add(WOAF(url="https://music.yandex.ru/album/42/track/1"))
+    tags.save(existing)
+    original = existing.read_bytes()
+    engine = Mock()
+    engine.download.side_effect = lambda url, path, **kwargs: path.write_bytes(b"edition-99")
+    monkeypatch.setattr("music_download.service.write_tags", Mock())
+
+    result = DownloadService(Mock(), engine).download(
+        DownloadContext(track(), Album(id=99)), tmp_path
+    )
+
+    assert not result.skipped
+    assert result.path.name == "Track [1].mp3"
+    assert result.path.read_bytes() == b"edition-99"
+    assert existing.read_bytes() == original
 
 
 def test_same_track_is_skipped_without_network(tmp_path):
@@ -220,7 +250,9 @@ def test_cancel_before_publication_preserves_existing_file(tmp_path, monkeypatch
     state = {"cancelled": False}
     target = tmp_path / "Track.mp3"
     target.write_bytes(b"original")
-    monkeypatch.setattr("music_download.tags.read_track_id", lambda path: "1")
+    monkeypatch.setattr(
+        "music_download.tags.read_track_source", lambda path: Source(track_id="1")
+    )
 
     def download(url, temporary, **kwargs):
         temporary.write_bytes(b"replacement")
