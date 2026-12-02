@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal, TypeVar
 
@@ -34,6 +34,15 @@ class PlaylistEntry:
     album_id: str | None = None
     track: Track | None = None
     error: Exception | None = None
+
+
+def _require_available(value: object, model: type[Model], label: str) -> Model:
+    """Проверить тип и доступность объекта, возвращённого API."""
+    if not isinstance(value, model):
+        raise ResourceError(label, "не найден")
+    if value.available is False:
+        raise ResourceError(label, "недоступен")
+    return value
 
 
 def _iter_batches(items: Sequence[_ItemT], size: int) -> Iterator[Sequence[_ItemT]]:
@@ -73,6 +82,117 @@ class _TrackLookup:
         return self._by_id.get(track_id)
 
 
+class _EntryResolver:
+    """Разбирает списки треков и плейлисты в поток `PlaylistEntry` с изоляцией ошибок."""
+
+    def __init__(
+        self,
+        client: Client,
+        batch_size: int,
+        fetch_playlist_by_key: Callable[[str], Playlist],
+    ):
+        self._client = client
+        self._batch_size = batch_size
+        self._fetch_playlist_by_key = fetch_playlist_by_key
+
+    def resolve_tracks(
+        self, tracks: Sequence[Track], album_id: str | None
+    ) -> Iterator[PlaylistEntry]:
+        """Проверить доступность последовательности треков и собрать `PlaylistEntry`."""
+        for index, track in enumerate(tracks):
+            yield self._build_entry(index, str(track.id), album_id, track)
+
+    def resolve_playlist(self, playlist: Playlist) -> Iterator[PlaylistEntry]:
+        """Сохранить порядок, выбранные альбомы и ошибки отдельных записей плейлиста."""
+        items = self._playlist_items(playlist)
+        index = 0
+        for window in _iter_batches(items, self._batch_size):
+            missing = [
+                item for item in window if not isinstance(item, Track) and item.track is None
+            ]
+            fetched = self._fetch_tracks(missing)
+            for item in window:
+                yield self._make_entry(index, item, fetched)
+                index += 1
+
+    def _playlist_items(self, playlist: Playlist) -> list[Track | TrackShort]:
+        if playlist.tracks is not None:
+            return list(playlist.tracks)
+        if playlist.playlist_uuid:
+            # У плейлиста с ключом может не быть владельца/kind для fetch_tracks().
+            refreshed = self._fetch_playlist_by_key(playlist.playlist_uuid)
+            if refreshed.tracks is None:
+                raise ValueError("API не вернул список треков плейлиста")
+            return list(refreshed.tracks)
+        return list(playlist.fetch_tracks() or [])
+
+    def _fetch_tracks_one_by_one(
+        self, shorts: Sequence[TrackShort]
+    ) -> dict[str, Track | Exception]:
+        """Запасная поштучная загрузка, чтобы один битый ID не уронил всё окно."""
+        fetched: dict[str, Track | Exception] = {}
+        for item in shorts:
+            try:
+                tracks = self._client.tracks([item.track_id])
+            except YandexMusicError as error:
+                fetched[item.track_id] = error
+            else:
+                if tracks:
+                    fetched[item.track_id] = tracks[0]
+        return fetched
+
+    def _fetch_tracks(self, shorts: Sequence[TrackShort]) -> dict[str, Track | Exception]:
+        """Догрузить недостающие треки окна одним запросом; при `BadRequestError` — по одному."""
+        if not shorts:
+            return {}
+        try:
+            tracks = self._client.tracks([item.track_id for item in shorts])
+        except BadRequestError as error:
+            if len(shorts) == 1:
+                return {shorts[0].track_id: error}
+            return self._fetch_tracks_one_by_one(shorts)
+        except YandexMusicError as error:
+            return {item.track_id: error for item in shorts}
+
+        lookup = _TrackLookup(tracks or [])
+        fetched: dict[str, Track | Exception] = {}
+        for item in shorts:
+            found = lookup.find(item)
+            if found is not None:
+                fetched[item.track_id] = found
+        return fetched
+
+    @staticmethod
+    def _build_entry(
+        index: int,
+        identifier: str,
+        album_id: str | None,
+        raw: object,
+    ) -> PlaylistEntry:
+        try:
+            if isinstance(raw, Exception):
+                raise raw
+            track = _require_available(raw, Track, f"Трек {identifier}")
+        except (YandexMusicError, ValueError) as error:
+            logger.debug("Не удалось получить трек %s: %s", identifier, type(error).__name__)
+            return PlaylistEntry(index, identifier, album_id=album_id, error=error)
+        return PlaylistEntry(index, identifier, album_id=album_id, track=track)
+
+    def _make_entry(
+        self,
+        index: int,
+        item: Track | TrackShort,
+        fetched: dict[str, Track | Exception],
+    ) -> PlaylistEntry:
+        if isinstance(item, Track):
+            raw: object = item
+        elif item.track is not None:
+            raw = item.track
+        else:
+            raw = fetched.get(item.track_id)
+        return self._build_entry(index, str(item.id), _entry_album_id(item), raw)
+
+
 class YandexProvider:
     """Единая точка обращений к API Яндекс Музыки на моделях yandex-music."""
 
@@ -87,6 +207,7 @@ class YandexProvider:
             raise ValueError("Размер пакета должен быть положительным")
         self.client = client
         self.batch_size = batch_size
+        self._resolver = _EntryResolver(client, batch_size, self.playlist_by_key)
 
     @classmethod
     def from_token(cls, token: str, *, batch_size: int = _DEFAULT_BATCH_SIZE) -> YandexProvider:
@@ -100,39 +221,30 @@ class YandexProvider:
         logger.info("Авторизация в Яндекс Музыке выполнена")
         return provider
 
-    @staticmethod
-    def _require_available(value: object, model: type[Model], label: str) -> Model:
-        """Проверить тип и доступность объекта, возвращённого API."""
-        if not isinstance(value, model):
-            raise ResourceError(label, "не найден")
-        if value.available is False:
-            raise ResourceError(label, "недоступен")
-        return value
-
     def track(self, track_id: str | Source) -> Track:
         source = track_id if isinstance(track_id, Source) else Source.parse(track_id)
         identifier = source.track_identifier
         logger.debug("Получение трека %s", identifier)
         tracks = self.client.tracks([identifier])
-        return self._require_available(tracks[0] if tracks else None, Track, f"Трек {identifier}")
+        return _require_available(tracks[0] if tracks else None, Track, f"Трек {identifier}")
 
     def album_tracks(self, album_id: str) -> list[Track]:
         """Вернуть треки альбома в порядке дисков и позиций."""
         logger.debug("Получение треков альбома %s", album_id)
-        album = self._require_available(self.client.albums_with_tracks(album_id), Album, "Альбом")
+        album = _require_available(self.client.albums_with_tracks(album_id), Album, "Альбом")
         if album.volumes is None:
             raise ValueError("API не вернул треки альбома")
         return [track for volume in album.volumes for track in volume]
 
     def playlist(self, user: str, kind: int) -> Playlist:
         logger.debug("Получение плейлиста по владельцу и ID")
-        return self._require_available(
+        return _require_available(
             self.client.users_playlists(kind, user_id=user), Playlist, "Плейлист"
         )
 
     def playlist_by_key(self, playlist_key: str) -> Playlist:
         logger.debug("Получение плейлиста по ключу")
-        return self._require_available(self.client.playlist(playlist_key), Playlist, "Плейлист")
+        return _require_available(self.client.playlist(playlist_key), Playlist, "Плейлист")
 
     def get_download_info(self, track: Track) -> list[DownloadInfo]:
         """Получить доступные варианты скачивания аудио для трека."""
@@ -160,8 +272,8 @@ class YandexProvider:
 
         Для `track`, `album_track` и `playlist_track` возвращается один трек;
         для `album` и `playlist` — все записи в исходном порядке. Ошибки
-        отдельных записей плейлиста возвращаются в `PlaylistEntry.error`,
-        ошибки получения самого источника выбрасываются вызывающему коду.
+        отдельных записей возвращаются в `PlaylistEntry.error`, ошибки получения
+        самого источника выбрасываются вызывающему коду.
 
         :param source: Разобранный `Source` или строка для `Source.parse()`.
         """
@@ -182,97 +294,8 @@ class YandexProvider:
                 yield from self.resolve_playlist(playlist)
                 return
 
-        for index, track in enumerate(tracks):
-            yield self._build_entry(index, str(track.id), source.album_id, track)
-
-    def _playlist_items(self, playlist: Playlist) -> list[Track | TrackShort]:
-        if playlist.tracks is not None:
-            return list(playlist.tracks)
-        if playlist.playlist_uuid:
-            # У плейлиста с ключом может не быть владельца/kind для fetch_tracks().
-            refreshed = self.playlist_by_key(playlist.playlist_uuid)
-            if refreshed.tracks is None:
-                raise ValueError("API не вернул список треков плейлиста")
-            return list(refreshed.tracks)
-        return list(playlist.fetch_tracks() or [])
-
-    def _fetch_tracks_one_by_one(
-        self, shorts: Sequence[TrackShort]
-    ) -> dict[str, Track | Exception]:
-        """Запасная поштучная загрузка, чтобы один битый ID не уронил всё окно."""
-        fetched: dict[str, Track | Exception] = {}
-        for item in shorts:
-            try:
-                tracks = self.client.tracks([item.track_id])
-            except YandexMusicError as error:
-                fetched[item.track_id] = error
-            else:
-                if tracks:
-                    fetched[item.track_id] = tracks[0]
-        return fetched
-
-    def _fetch_tracks(self, shorts: Sequence[TrackShort]) -> dict[str, Track | Exception]:
-        """Догрузить недостающие треки окна одним запросом; при `BadRequestError` — по одному."""
-        if not shorts:
-            return {}
-        try:
-            tracks = self.client.tracks([item.track_id for item in shorts])
-        except BadRequestError as error:
-            if len(shorts) == 1:
-                return {shorts[0].track_id: error}
-            return self._fetch_tracks_one_by_one(shorts)
-        except YandexMusicError as error:
-            return {item.track_id: error for item in shorts}
-
-        lookup = _TrackLookup(tracks or [])
-        fetched: dict[str, Track | Exception] = {}
-        for item in shorts:
-            found = lookup.find(item)
-            if found is not None:
-                fetched[item.track_id] = found
-        return fetched
-
-    def _build_entry(
-        self,
-        index: int,
-        identifier: str,
-        album_id: str | None,
-        raw: object,
-    ) -> PlaylistEntry:
-        """Проверить доступность трека и собрать `PlaylistEntry` с треком или ошибкой."""
-        try:
-            if isinstance(raw, Exception):
-                raise raw
-            track = self._require_available(raw, Track, f"Трек {identifier}")
-        except (YandexMusicError, ValueError) as error:
-            logger.debug("Не удалось получить трек %s: %s", identifier, type(error).__name__)
-            return PlaylistEntry(index, identifier, album_id=album_id, error=error)
-        return PlaylistEntry(index, identifier, album_id=album_id, track=track)
-
-    def _make_entry(
-        self,
-        index: int,
-        item: Track | TrackShort,
-        fetched: dict[str, Track | Exception],
-    ) -> PlaylistEntry:
-        """Извлечь трек записи плейлиста и собрать проверенный `PlaylistEntry`."""
-        if isinstance(item, Track):
-            raw: object = item
-        elif item.track is not None:
-            raw = item.track
-        else:
-            raw = fetched.get(item.track_id)
-        return self._build_entry(index, str(item.id), _entry_album_id(item), raw)
+        yield from self._resolver.resolve_tracks(tracks, source.album_id)
 
     def resolve_playlist(self, playlist: Playlist) -> Iterator[PlaylistEntry]:
-        """Сохраняет порядок, выбранные альбомы и ошибки отдельных записей."""
-        items = self._playlist_items(playlist)
-        index = 0
-        for window in _iter_batches(items, self.batch_size):
-            missing = [
-                item for item in window if not isinstance(item, Track) and item.track is None
-            ]
-            fetched = self._fetch_tracks(missing)
-            for item in window:
-                yield self._make_entry(index, item, fetched)
-                index += 1
+        """Сохранить порядок, выбранные альбомы и ошибки отдельных записей плейлиста."""
+        return self._resolver.resolve_playlist(playlist)
