@@ -1,9 +1,12 @@
 """Поддерживаемые форматы скачивания и выбор качества аудио."""
 
+from __future__ import annotations
+
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from yandex_music import DownloadInfo, Track
+from yandex_music import DownloadInfo
 
 logger = logging.getLogger(__name__)
 
@@ -29,21 +32,23 @@ def get_download_format(container: str) -> DownloadFormat:
 
 
 def select_download_info(
-    track: Track,
+    infos: Sequence[DownloadInfo],
     audio_format: DownloadFormat,
     bitrate: int | None,
+    *,
+    track_id: object = "",
 ) -> DownloadInfo:
-    """Выбрать желаемый битрейт кодека, иначе максимальный доступный."""
-    choices = [info for info in track.get_download_info() if info.codec == audio_format.codec]
+    """Выбрать желаемый битрейт кодека из списка вариантов, иначе максимальный доступный."""
+    choices = [info for info in infos if info.codec == audio_format.codec]
     if not choices:
-        raise ValueError(f"Для трека {track.id} нет {audio_format.codec.upper()}")
+        raise ValueError(f"Для трека {track_id} нет {audio_format.codec.upper()}")
     selected = next(
         (item for item in choices if item.bitrate_in_kbps == bitrate),
         max(choices, key=lambda item: item.bitrate_in_kbps),
     )
     logger.debug(
         "Выбран формат: трек=%s, кодек=%s, битрейт=%s",
-        track.id,
+        track_id,
         selected.codec,
         selected.bitrate_in_kbps,
     )

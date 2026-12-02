@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _TERMINAL_TRANSFER_STATUSES = frozenset({"complete", "error", "removed"})
 
-
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -28,12 +27,7 @@ _R = TypeVar("_R")
 def _check_job(
     method: Callable[Concatenate[DownloadQueue, DownloadJob, _P], _R],
 ) -> Callable[Concatenate[DownloadQueue, DownloadJob, _P], _R]:
-    """Проверить принадлежность задания очереди перед вызовом метода.
-
-    :param method: Метод очереди с аргументами self, job и дополнительными параметрами.
-    :returns: Обёрнутый метод с сохранением результата и метаданных исходного метода.
-    :raises ValueError: При вызове обёртки задание не принадлежит очереди.
-    """
+    """Проверить принадлежность задания очереди перед вызовом метода."""
 
     @wraps(method)
     def wrapper(self: DownloadQueue, job: DownloadJob, *args: _P.args, **kwargs: _P.kwargs) -> _R:
@@ -51,6 +45,9 @@ class JobState(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+_FINISHED_STATES = frozenset({JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED})
 
 
 @dataclass
@@ -99,14 +96,13 @@ class DownloadQueue:
         """Вернуть GID активной или приостановленной передачи aria2."""
         if job.progress is None or job.progress.status in _TERMINAL_TRANSFER_STATUSES:
             return None
-        return job.progress.gid
+        return job.gid
 
     @_check_job
     def pause(self, job: DownloadJob) -> None:
-        """Запросить паузу загрузки.
+        """Запросить паузу активной загрузки.
 
         :param job: Задание этой очереди.
-
         :raises ValueError: Задание не принадлежит очереди или не имеет активной загрузки.
         :raises Aria2Error: Движок отклонил операцию или недоступен.
         """
@@ -118,10 +114,9 @@ class DownloadQueue:
 
     @_check_job
     def resume(self, job: DownloadJob) -> None:
-        """Запросить продолжение загрузки.
+        """Запросить продолжение приостановленной загрузки.
 
         :param job: Задание этой очереди.
-
         :raises ValueError: Задание не принадлежит очереди или не приостановлено.
         :raises Aria2Error: Движок отклонил операцию или недоступен.
         """
@@ -136,25 +131,25 @@ class DownloadQueue:
         """Запросить отмену задания.
 
         :param job: Задание этой очереди.
-
         :raises ValueError: Задание не принадлежит очереди.
         :raises Aria2Error: Движок отклонил операцию или недоступен.
         """
-        if job.state in {JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED}:
+        if job.state in _FINISHED_STATES:
             return
         logger.info("Запрошена отмена трека %s", job.context.track.id)
         job.cancel_requested = True
         if job.state == JobState.PENDING:
             job.state = JobState.CANCELLED
-        elif (gid := self._active_gid(job)) is not None:
+            return
+        gid = self._active_gid(job)
+        if gid is not None:
             self.service.engine.cancel(gid)
 
-    def _check_cancelled(self, job: DownloadJob) -> None:
+    @staticmethod
+    def _check_cancelled(job: DownloadJob) -> None:
         """Прервать обработку при запросе отмены.
 
-        :param job: Проверяемое задание.
-
-        :raises DownloadCancelled: У задания установлен cancel_requested.
+        :raises DownloadCancelled: У задания установлен `cancel_requested`.
         """
         if job.cancel_requested:
             raise DownloadCancelled("Загрузка отменена")
@@ -162,31 +157,52 @@ class DownloadQueue:
     def _progress(self, job: DownloadJob, progress: DownloadProgress) -> None:
         """Обновить прогресс и состояние задания по данным движка.
 
-        :param job: Задание, для которого получен прогресс.
-        :param progress: Последнее состояние загрузки aria2.
-
         :raises DownloadCancelled: До обновления состояния запрошена отмена.
         """
         job.progress = progress
         self._check_cancelled(job)
         job.state = JobState.PAUSED if progress.status == "paused" else JobState.RUNNING
 
-    def run(
-        self,
-        directory: Path,
-    ) -> Iterator[DownloadJob]:
+    def _execute_job(self, job: DownloadJob, directory: Path) -> None:
+        """Выполнить одно задание, изолируя ошибки внутри его `state` и `error`."""
+        job.state = JobState.RUNNING
+        logger.debug("Выполнение задания: трек=%s", job.context.track.id)
+        try:
+            job.result = self.service.download(
+                job.context,
+                directory,
+                options=job.options,
+                on_progress=partial(self._progress, job),
+                check_cancelled=partial(self._check_cancelled, job),
+            )
+            job.state = JobState.COMPLETED
+        except DownloadCancelled:
+            logger.info("Задание отменено: трек=%s", job.context.track.id)
+            job.state = JobState.CANCELLED
+        except Exception as error:  # noqa: BLE001 - isolate failed queue jobs
+            logger.error(
+                "Ошибка задания: трек=%s, тип=%s",
+                job.context.track.id,
+                type(error).__name__,
+            )
+            job.error = error
+            job.state = JobState.FAILED
+        except BaseException:
+            job.state = JobState.CANCELLED
+            raise
+
+    def run(self, directory: Path) -> Iterator[DownloadJob]:
         """Последовательно выполнить задания с индивидуальными настройками качества.
+
+        Движок работает до исчерпания очереди или закрытия итератора. Ошибка
+        одного задания не прерывает остальные; отмена проверяется во время
+        загрузки и перед последующими этапами обработки файла.
 
         :param directory: Общий каталог назначения для файлов очереди.
         :yields: Обработанное или отменённое задание с итоговым состоянием.
         :raises RuntimeError: Этот экземпляр очереди уже выполняется.
         :raises Aria2Error: Не удалось запустить или закрыть движок.
-
-        Движок работает до исчерпания очереди или закрытия итератора.
-        Ошибка одного задания не прерывает остальные; отмена проверяется
-        во время загрузки и перед последующими этапами обработки файла.
         """
-        # The generator owns the engine for the entire queue, including tagging.
         if self._running:
             raise RuntimeError("Очередь уже запущена")
         self._running = True
@@ -195,34 +211,8 @@ class DownloadQueue:
             with self.service.engine:
                 while self._pending:
                     job = self._pending.popleft()
-                    if job.state == JobState.CANCELLED:
-                        yield job
-                        continue
-                    job.state = JobState.RUNNING
-                    logger.debug("Выполнение задания: трек=%s", job.context.track.id)
-                    try:
-                        job.result = self.service.download(
-                            job.context,
-                            directory,
-                            options=job.options,
-                            on_progress=partial(self._progress, job),
-                            check_cancelled=partial(self._check_cancelled, job),
-                        )
-                        job.state = JobState.COMPLETED
-                    except DownloadCancelled:
-                        logger.info("Задание отменено: трек=%s", job.context.track.id)
-                        job.state = JobState.CANCELLED
-                    except Exception as error:  # noqa: BLE001 - isolate failed queue jobs
-                        logger.error(
-                            "Ошибка задания: трек=%s, тип=%s",
-                            job.context.track.id,
-                            type(error).__name__,
-                        )
-                        job.error = error
-                        job.state = JobState.FAILED
-                    except BaseException:
-                        job.state = JobState.CANCELLED
-                        raise
+                    if job.state != JobState.CANCELLED:
+                        self._execute_job(job, directory)
                     yield job
         finally:
             logger.info("Очередь остановлена: оставшихся заданий=%d", len(self._pending))

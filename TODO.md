@@ -50,7 +50,7 @@
   - Убирать пустые вновь созданные каталоги после отмены или ошибки загрузки/переноса.
   - Добавить fallback или понятную `RelocationError` на файловых системах без поддержки hard links (FAT32 / exFAT / SMB / FUSE).
   - Вызывать `configure_logging()` так, чтобы debug-логи разбора аргументов не терялись.
-  - Починить 3 ошибки сортировки импортов Ruff (`I001`) в `tests/test_engine.py`, `tests/test_engine_integration.py`, `tests/test_yandex_provider.py`.
+  - [x] Починить 3 ошибки сортировки импортов Ruff (`I001`) в `tests/test_engine.py`, `tests/test_engine_integration.py`, `tests/test_yandex_provider.py`.
 
 ## Архитектурные задачи перед добавлением интерфейса (UI)
 
@@ -64,9 +64,10 @@
   - Заменить одноразовый `:memory:`-индекс на персистентную SQLite-базу с инкрементальным пересканированием по `(size, modified_ns)` и возможностью смены каталога загрузки в UI.
 - [ ] **Единый прикладной слой и авторизация без привязки к CLI** (`downloader_app/auth.py`, `downloader_app/application.py`)
   - Вынести OAuth Device Flow (через callback/события с поддержкой отмены), настройки и иерархию доменных ошибок с кодами/причинами из `downloader_app` в общий слой, переиспользуемый CLI и UI.
-- [ ] **Консолидация сетевых вызовов API в `YandexProvider` (Вариант A)** (`providers/yandex.py`, `service.py`, `formats.py`)
-  - Оставаясь на моделях `yandex_music`, перенести в `YandexProvider` тонкие вызовы `download_info`, `direct_link`, `cover_bytes`, `lyrics_text`, чтобы `DownloadService.provider` реально использовался, а все сетевые обращения к API (таймауты, ретраи, прокси, rate limit) были в одном месте.
-  - Расширить `YandexProvider` метаданными альбомов/плейлистов (для предпросмотра в UI), поиском и «Мне нравится».
+- [x] **Консолидация сетевых вызовов API в `YandexProvider` (Вариант A)** (`providers/yandex.py`, `service.py`, `formats.py`)
+  - Перенесены `get_download_info`, `get_direct_link`, `download_cover`, `fetch_lyrics` в `YandexProvider`, `DownloadService.provider` задействован, `select_download_info()` стала чистой функцией.
+- [ ] **Расширение `YandexProvider` для UI** (`providers/yandex.py`)
+  - Добавить метаданные альбомов/плейлистов (для предпросмотра в UI), поиск и «Мне нравится».
 
 ## Прочие запланированные улучшения
 

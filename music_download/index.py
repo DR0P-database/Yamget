@@ -93,6 +93,27 @@ class LibraryIndex:
     def close(self) -> None:
         self._connection.close()
 
+    def _scan_file(self, path: Path) -> bool:
+        """Прочитать теги и добавить один MP3-файл в рамках текущей транзакции."""
+        if path.suffix.lower() != ".mp3" or path.is_symlink():
+            return False
+        try:
+            before = path.stat()
+            if not _is_nonempty_regular_file(before):
+                return False
+            source = read_track_source(path)
+            if source is None:
+                return False
+            after = path.stat()
+            if _file_metadata(after) != _file_metadata(before):
+                logger.warning("Файл изменился при индексировании: %s", path)
+                return False
+            self._record(path, source.track_id, source.album_id)
+        except (OSError, MutagenError, ValueError) as error:
+            logger.warning("Не удалось индексировать %s: %s", path, type(error).__name__)
+            return False
+        return True
+
     def scan(self) -> int:
         """Прочитать теги MP3 один раз; ссылки, пустые и повреждённые файлы пропустить.
 
@@ -107,35 +128,14 @@ class LibraryIndex:
         logger.info("Индексирование библиотеки: %s", self.directory)
         count = 0
         with self._connection:
-            self._connection.execute("DELETE FROM files")  # Очищаем БД
+            self._connection.execute("DELETE FROM files")
             for folder, directories, names in os.walk(self.directory, onerror=self._scan_error):
                 directories[:] = sorted(
                     name for name in directories if not (Path(folder) / name).is_symlink()
                 )
                 for name in sorted(names):
-                    path = Path(folder) / name
-                    if path.suffix.lower() != ".mp3" or path.is_symlink():
-                        continue
-                    try:
-                        before = path.stat()
-
-                        # Читаем MP3-теги только у непустых обычных файлов.
-                        if not _is_nonempty_regular_file(before):
-                            continue
-                        source = read_track_source(path)
-                        if source is None:
-                            continue
-                        after = path.stat()
-                        if _file_metadata(after) != _file_metadata(before):
-                            logger.warning("Файл изменился при индексировании: %s", path)
-                            continue
-                        self._record(path, source.track_id, source.album_id)
-                    except (OSError, MutagenError, ValueError) as error:
-                        logger.warning(
-                            "Не удалось индексировать %s: %s", path, type(error).__name__
-                        )
-                        continue
-                    count += 1
+                    if self._scan_file(Path(folder) / name):
+                        count += 1
         logger.info("Индекс в памяти построен: файлов=%d", count)
         return count
 

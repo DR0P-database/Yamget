@@ -43,6 +43,15 @@ class Source:
             return "playlist"
         raise ValueError("Источник не содержит трека, альбома или плейлиста")
 
+    @property
+    def track_identifier(self) -> str:
+        """Идентификатор трека для API Яндекс Музыки: `track_id` или `track_id:album_id`."""
+        if self.track_id is None:
+            raise ValueError("Ожидается ID трека или ссылка на трек")
+        if self.album_id is not None:
+            return f"{self.track_id}:{self.album_id}"
+        return self.track_id
+
     @classmethod
     def from_url(cls, value: str) -> Source:
         """Извлекает ID из пути; параметры запроса и фрагмент игнорируются."""
