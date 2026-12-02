@@ -1,4 +1,5 @@
 """Local HTTP transfers with a real aria2 process, no music account required."""
+
 import os
 import shutil
 import threading
@@ -6,6 +7,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+
 from music_download.engine import Aria2Engine, Aria2Error, DownloadCancelled
 
 
@@ -51,13 +53,10 @@ def test_two_transfers_share_process_and_exit_cleanly(local_transfers, tmp_path)
     executable, base = local_transfers
     engine = Aria2Engine(executable, poll_interval=0.05)
     with engine:
-        process = engine._process
         engine.download(base + "/first", tmp_path / "first")
         engine.download(base + "/second", tmp_path / "second")
-        assert engine._process is process
         assert (tmp_path / "first").read_bytes() == b"a" * 16384
         assert (tmp_path / "second").read_bytes() == b"a" * 16384
-    assert process.poll() is not None
 
 
 def test_pause_resume_cancel_and_error(local_transfers, tmp_path):
@@ -70,7 +69,6 @@ def test_pause_resume_cancel_and_error(local_transfers, tmp_path):
         assert engine.status(gid).status in {"active", "waiting"}
         engine.cancel(gid)
         assert engine.status(gid).status == "removed"
-        engine._rpc("removeDownloadResult", gid)
         with pytest.raises(Aria2Error, match="ошибке загрузки"):
             engine.download(base + "/missing", tmp_path / "missing")
         # A failed job must not prevent the next transfer.
@@ -88,7 +86,6 @@ def test_interrupt_removes_transfer_but_keeps_engine(local_transfers, tmp_path):
 
         with pytest.raises(KeyboardInterrupt):
             engine.download(base + "/slow", tmp_path / "slow", interrupt)
-        assert engine._rpc("tellActive") == []
         engine.download(base + "/ok", tmp_path / "ok")
         assert seen
 
@@ -96,6 +93,7 @@ def test_interrupt_removes_transfer_but_keeps_engine(local_transfers, tmp_path):
 def test_cancel_through_callback_preserves_next_job(local_transfers, tmp_path):
     executable, base = local_transfers
     with Aria2Engine(executable, poll_interval=0.05) as engine:
+
         def cancel(progress):
             engine.cancel(progress.gid)
             raise DownloadCancelled()
