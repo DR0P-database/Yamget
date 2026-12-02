@@ -219,3 +219,31 @@ def test_different_album_editions_of_same_track_get_distinct_paths(tmp_path):
         select_target_path(tmp_path, third_edition, PathTemplate(), ".mp3")
         == tmp_path / "Song [123-100].mp3"
     )
+
+
+def test_directory_at_target_path_triggers_collision_suffix(tmp_path):
+    (tmp_path / "Song.mp3").mkdir()
+    assert select_target_path(tmp_path, sample_context(), PathTemplate(), ".mp3") == (
+        tmp_path / "Song [123].mp3"
+    )
+
+
+def test_corrupted_mp3_at_target_path_triggers_collision_suffix(tmp_path, caplog):
+    (tmp_path / "Song.mp3").write_bytes(b"ID3\xff\xff\x00\x00\x00\x00\x00")
+    assert select_target_path(tmp_path, sample_context(), PathTemplate(), ".mp3") == (
+        tmp_path / "Song [123].mp3"
+    )
+    assert "ID3UnsupportedVersionError" in caplog.text
+
+
+def test_internal_and_broken_symlinks_trigger_collision_suffix(tmp_path):
+    other = write_tagged_mp3(tmp_path / "other.mp3", track_id="123", album_id="42")
+    (tmp_path / "Song.mp3").symlink_to(other)
+    assert select_target_path(tmp_path, sample_context(), PathTemplate(), ".mp3") == (
+        tmp_path / "Song [123].mp3"
+    )
+
+    (tmp_path / "Song [123].mp3").symlink_to(tmp_path / "missing.mp3")
+    assert select_target_path(tmp_path, sample_context(), PathTemplate(), ".mp3") == (
+        tmp_path / "Song [123-42].mp3"
+    )

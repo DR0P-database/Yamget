@@ -103,6 +103,22 @@ def _trim_utf8(value: str, limit: int) -> str:
     return value.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
 
 
+def _matches_existing_track(target: Path, track_id: str, album_id: str | None) -> bool:
+    """Проверить, что обычный файл по пути принадлежит тому же треку и изданию."""
+    from mutagen import MutagenError
+
+    from music_download.tags import read_track_source
+
+    if target.is_symlink() or not target.is_file():
+        return False
+    try:
+        existing = read_track_source(target)
+    except (OSError, MutagenError) as error:
+        logger.warning("Не удалось прочитать теги %s: %s", target, type(error).__name__)
+        return False
+    return existing is not None and (existing.track_id, existing.album_id) == (track_id, album_id)
+
+
 def select_target_path(
     directory: Path, context: DownloadContext, template: PathTemplate, extension: str
 ) -> Path:
@@ -112,8 +128,6 @@ def select_target_path(
     [ID-ALBUM_ID]. Если все варианты заняты другими или неизвестными файлами,
     выбрасывается FileExistsError.
     """
-    from music_download.tags import read_track_source
-
     base = build_target_path(directory, context, template)
     track_id = str(context.track.id)
     album_id = str(context.album.id) if context.album.id is not None else None
@@ -127,9 +141,8 @@ def select_target_path(
     for suffix in suffixes:
         target = base.with_name(f"{base.name}{suffix}{extension}")
         ensure_inside(directory, target)
-        if not target.exists():
+        if not target.exists() and not target.is_symlink():
             return target
-        existing = read_track_source(target)
-        if existing is not None and (existing.track_id, existing.album_id) == (track_id, album_id):
+        if _matches_existing_track(target, track_id, album_id):
             return target
     raise FileExistsError(f"Файл занят другим или неизвестным треком: {target}")
