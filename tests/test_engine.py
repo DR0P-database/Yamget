@@ -147,6 +147,30 @@ def test_terminal_downloads_report_progress_and_clean_result(tmp_path, status):
     assert ("removeDownloadResult", ["gid"]) in spawned[0].rpc_calls
 
 
+def test_download_error_exposes_aria2_error_code(tmp_path):
+    progress_events = []
+
+    def handle_rpc(method, params):
+        if method == "addUri":
+            return "gid"
+        if method == "tellStatus":
+            return {
+                "status": "error",
+                "completedLength": "0",
+                "totalLength": "0",
+                "downloadSpeed": "0",
+                "errorCode": "22",
+            }
+        return "OK"
+
+    engine, _ = build_fake_engine(handle_rpc)
+    with engine, pytest.raises(Aria2Error, match="код 22") as raised:
+        engine.download("https://host/audio", tmp_path / "track", progress_events.append)
+
+    assert raised.value.error_code == 22
+    assert progress_events[0].error_code == 22
+
+
 def test_keyboard_interrupt_cancels_active_download(tmp_path):
     def handle_rpc(method, params):
         if method == "addUri":

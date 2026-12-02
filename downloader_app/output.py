@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from music_download.engine import Aria2Error
 from music_download.providers.yandex import ResourceError
 from music_download.relocation import RelocationError
 
@@ -16,10 +17,10 @@ logger = logging.getLogger(__name__)
 
 
 def describe_error(error: Exception) -> str:
-    """Показать известную причину, не раскрывая произвольный ответ API."""
+    """Показать безопасную причину, не раскрывая произвольный ответ API."""
     if isinstance(error, ResourceError):
         return error.reason
-    if isinstance(error, RelocationError):
+    if isinstance(error, (RelocationError, Aria2Error)):
         return str(error)
     return type(error).__name__
 

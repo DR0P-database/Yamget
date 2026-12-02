@@ -25,7 +25,11 @@ _TERMINAL_STATUSES = frozenset({"complete", "error", "removed"})
 
 
 class Aria2Error(OSError):
-    """Sanitized process, transport or RPC failure."""
+    """Санитизированная ошибка процесса, транспорта или RPC aria2."""
+
+    def __init__(self, message: str, *, error_code: int | None = None):
+        self.error_code = error_code
+        super().__init__(message)
 
 
 class DownloadCancelled(Exception):
@@ -39,6 +43,7 @@ class DownloadProgress:
     completed_bytes: int
     total_bytes: int | None
     bytes_per_second: int
+    error_code: int | None = None
 
 
 class _Aria2RpcClient:
@@ -297,12 +302,15 @@ class Aria2Engine:
             ["status", "completedLength", "totalLength", "downloadSpeed", "errorCode"],
         )
         try:
+            raw_error_code = data.get("errorCode")
+            error_code = int(raw_error_code) if raw_error_code not in (None, "", "0", 0) else None
             return DownloadProgress(
                 gid,
                 data["status"],
                 int(data["completedLength"]),
                 int(data["totalLength"]) or None,
                 int(data["downloadSpeed"]),
+                error_code=error_code,
             )
         except (KeyError, TypeError, ValueError):
             raise Aria2Error("Некорректное состояние загрузки aria2") from None
@@ -395,14 +403,20 @@ class Aria2Engine:
             progress = self._poll_until_terminal(gid, on_progress)
             terminal = True
             logger.debug(
-                "Передача завершена: gid=%s, статус=%s, байт=%d",
+                "Передача завершена: gid=%s, статус=%s, байт=%d, код_ошибки=%s",
                 gid,
                 progress.status,
                 progress.completed_bytes,
+                progress.error_code,
             )
             if progress.status == "removed":
                 raise DownloadCancelled("Загрузка отменена")
             if progress.status == "error":
+                if progress.error_code is not None:
+                    raise Aria2Error(
+                        f"aria2 сообщил об ошибке загрузки (код {progress.error_code})",
+                        error_code=progress.error_code,
+                    )
                 raise Aria2Error("aria2 сообщил об ошибке загрузки")
             if not target.is_file() or target.stat().st_size == 0:
                 raise Aria2Error("aria2 завершил загрузку без непустого файла")

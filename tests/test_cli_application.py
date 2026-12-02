@@ -7,11 +7,12 @@ from yandex_music import Album, Track
 from downloader_app.application import AppFactories, populate_queue, run_download
 from downloader_app.arguments import CliOptions, parse_options
 from downloader_app.main import CliApp
-from downloader_app.output import report_job
+from downloader_app.output import describe_error, report_job
 from music_download.engine import Aria2Error
 from music_download.models import DownloadContext, DownloadOptions, DownloadResult
-from music_download.providers.yandex import PlaylistEntry
+from music_download.providers.yandex import PlaylistEntry, ResourceError
 from music_download.queue import DownloadJob, JobState
+from music_download.relocation import RelocationError
 from music_download.sources import Source
 from tests.conftest import FakeEngine, FakeProvider, make_track
 
@@ -116,6 +117,23 @@ def test_report_job_results(caplog, job, expected_failed, expected_message):
     with caplog.at_level("INFO", logger="downloader_app.output"):
         assert report_job(job) is expected_failed
     assert expected_message in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ResourceError("Трек 1", "недоступен"), "недоступен"),
+        (RelocationError("Исходный файл изменился"), "Исходный файл изменился"),
+        (
+            Aria2Error("aria2 сообщил об ошибке загрузки (код 22)", error_code=22),
+            "aria2 сообщил об ошибке загрузки (код 22)",
+        ),
+        (ValueError("raw secret payload"), "ValueError"),
+        (OSError("raw path/secret"), "OSError"),
+    ],
+)
+def test_describe_error_shows_only_sanitized_domain_messages(error, expected):
+    assert describe_error(error) == expected
 
 
 def test_run_download_executes_end_to_end_via_factories(tmp_path):
