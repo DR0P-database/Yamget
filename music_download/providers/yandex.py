@@ -183,7 +183,7 @@ class YandexProvider:
                 return
 
         for index, track in enumerate(tracks):
-            yield PlaylistEntry(index, str(track.id), album_id=source.album_id, track=track)
+            yield self._build_entry(index, str(track.id), source.album_id, track)
 
     def _playlist_items(self, playlist: Playlist) -> list[Track | TrackShort]:
         if playlist.tracks is not None:
@@ -232,22 +232,14 @@ class YandexProvider:
                 fetched[item.track_id] = found
         return fetched
 
-    def _make_entry(
+    def _build_entry(
         self,
         index: int,
-        item: Track | TrackShort,
-        fetched: dict[str, Track | Exception],
+        identifier: str,
+        album_id: str | None,
+        raw: object,
     ) -> PlaylistEntry:
-        """Собрать `PlaylistEntry`, проверив доступность трека и изолировав ошибку."""
-        identifier = str(item.id)
-        album_id = _entry_album_id(item)
-        if isinstance(item, Track):
-            raw: object = item
-        elif item.track is not None:
-            raw = item.track
-        else:
-            raw = fetched.get(item.track_id)
-
+        """Проверить доступность трека и собрать `PlaylistEntry` с треком или ошибкой."""
         try:
             if isinstance(raw, Exception):
                 raise raw
@@ -256,6 +248,21 @@ class YandexProvider:
             logger.debug("Не удалось получить трек %s: %s", identifier, type(error).__name__)
             return PlaylistEntry(index, identifier, album_id=album_id, error=error)
         return PlaylistEntry(index, identifier, album_id=album_id, track=track)
+
+    def _make_entry(
+        self,
+        index: int,
+        item: Track | TrackShort,
+        fetched: dict[str, Track | Exception],
+    ) -> PlaylistEntry:
+        """Извлечь трек записи плейлиста и собрать проверенный `PlaylistEntry`."""
+        if isinstance(item, Track):
+            raw: object = item
+        elif item.track is not None:
+            raw = item.track
+        else:
+            raw = fetched.get(item.track_id)
+        return self._build_entry(index, str(item.id), _entry_album_id(item), raw)
 
     def resolve_playlist(self, playlist: Playlist) -> Iterator[PlaylistEntry]:
         """Сохраняет порядок, выбранные альбомы и ошибки отдельных записей."""

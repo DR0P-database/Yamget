@@ -320,6 +320,26 @@ def test_album_kind_keeps_volume_order(provider_pair):
     assert client.calls == [("albums_with_tracks", ("42",), {})]
 
 
+def test_album_kind_isolates_unavailable_tracks(provider_pair):
+    provider, client = provider_pair
+    first = Track(id="1", available=True)
+    unavailable = Track(id="2", available=False)
+    third = Track(id="3", available=True)
+    client.album_handler = lambda album_id: Album(
+        id=42, volumes=[[first, unavailable], [third]], available=True
+    )
+
+    entries = list(provider.resolve_source(Source(album_id="42")))
+
+    assert [entry.index for entry in entries] == [0, 1, 2]
+    assert [entry.track_id for entry in entries] == ["1", "2", "3"]
+    assert [entry.album_id for entry in entries] == ["42", "42", "42"]
+    assert entries[0].track is first and entries[0].error is None
+    assert entries[1].track is None and isinstance(entries[1].error, ResourceError)
+    assert entries[1].error.reason == "недоступен"
+    assert entries[2].track is third and entries[2].error is None
+
+
 @pytest.mark.parametrize(
     "source",
     [Source(playlist_key="key"), Source(user_id="owner", playlist_id=42)],

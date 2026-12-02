@@ -21,7 +21,7 @@
   - При `item.track is None` треки догружаются по одному (`self.track(item.track_id)`), вместо пакетного `client.tracks(batch)`.
   - Решение: добавить `album_id` в `PlaylistEntry`, учитывать его в `populate_queue()` (с изоляцией `ValueError` по отдельной записи) и загружать недостающие треки плейлиста батчами по 100 ID за один `POST /tracks` с fallback на поштучную загрузку при `BadRequestError`.
 
-- [ ] **#5. Отсутствие проверки `track.available` для отдельных треков в альбомах** (`music_download/providers/yandex.py`)
+- [x] **#5. Отсутствие проверки `track.available` для отдельных треков в альбомах** (`music_download/providers/yandex.py`)
   - В `resolve_source()` для альбомов не проверяется `track.available` у каждого трека (в отличие от плейлистов), из-за чего недоступные треки попадают в очередь и падают позже с ошибкой API.
   - Решение: проверять треки альбома через `_require_available()` в `resolve_source()` и возвращать `PlaylistEntry(..., error=ResourceError(..., "недоступен"))`.
 
