@@ -196,82 +196,76 @@ class YandexProvider:
             return list(refreshed.tracks)
         return list(playlist.fetch_tracks() or [])
 
-    def _fetch_missing_individually(
-        self, missing: Sequence[tuple[int, TrackShort]]
-    ) -> dict[int, tuple[Track | None, Exception | None]]:
-        results: dict[int, tuple[Track | None, Exception | None]] = {}
-        for offset, item in missing:
-            track_id = str(item.id)
+    def _fetch_tracks_one_by_one(
+        self, shorts: Sequence[TrackShort]
+    ) -> dict[str, Track | Exception]:
+        """Запасная поштучная загрузка, чтобы один битый ID не уронил всё окно."""
+        fetched: dict[str, Track | Exception] = {}
+        for item in shorts:
             try:
                 tracks = self.client.tracks([item.track_id])
-                track = self._require_available(
-                    tracks[0] if tracks else None, Track, f"Трек {track_id}"
-                )
-            except (YandexMusicError, ValueError) as error:
-                results[offset] = (None, error)
+            except YandexMusicError as error:
+                fetched[item.track_id] = error
             else:
-                results[offset] = (track, None)
-        return results
+                if tracks:
+                    fetched[item.track_id] = tracks[0]
+        return fetched
 
-    def _fetch_missing_batch(
-        self, missing: Sequence[tuple[int, TrackShort]]
-    ) -> dict[int, tuple[Track | None, Exception | None]]:
-        """Загрузить недостающие треки окна одним запросом с fallback при BadRequestError."""
-        identifiers = [item.track_id for _, item in missing]
+    def _fetch_tracks(self, shorts: Sequence[TrackShort]) -> dict[str, Track | Exception]:
+        """Догрузить недостающие треки окна одним запросом; при `BadRequestError` — по одному."""
+        if not shorts:
+            return {}
         try:
-            fetched = self.client.tracks(identifiers)
+            tracks = self.client.tracks([item.track_id for item in shorts])
         except BadRequestError as error:
-            if len(missing) == 1:
-                return {missing[0][0]: (None, error)}
-            return self._fetch_missing_individually(missing)
+            if len(shorts) == 1:
+                return {shorts[0].track_id: error}
+            return self._fetch_tracks_one_by_one(shorts)
         except YandexMusicError as error:
-            return {offset: (None, error) for offset, _ in missing}
+            return {item.track_id: error for item in shorts}
 
-        lookup = _TrackLookup(fetched or [])
-        results: dict[int, tuple[Track | None, Exception | None]] = {}
-        for offset, item in missing:
-            candidate = lookup.find(item)
-            try:
-                validated = self._require_available(candidate, Track, f"Трек {item.id}")
-            except ValueError as error:
-                results[offset] = (None, error)
-            else:
-                results[offset] = (validated, None)
-        return results
+        lookup = _TrackLookup(tracks or [])
+        fetched: dict[str, Track | Exception] = {}
+        for item in shorts:
+            found = lookup.find(item)
+            if found is not None:
+                fetched[item.track_id] = found
+        return fetched
 
-    def _resolve_entry(
+    def _make_entry(
         self,
         index: int,
         item: Track | TrackShort,
-        prefetched: tuple[Track | None, Exception | None] | None,
+        fetched: dict[str, Track | Exception],
     ) -> PlaylistEntry:
+        """Собрать `PlaylistEntry`, проверив доступность трека и изолировав ошибку."""
         identifier = str(item.id)
         album_id = _entry_album_id(item)
-        if prefetched is not None:
-            track, error = prefetched
+        if isinstance(item, Track):
+            raw: object = item
+        elif item.track is not None:
+            raw = item.track
         else:
-            candidate = item if isinstance(item, Track) else item.track
-            try:
-                track = self._require_available(candidate, Track, f"Трек {identifier}")
-                error = None
-            except (YandexMusicError, ValueError) as item_error:
-                track, error = None, item_error
-        if error is not None:
+            raw = fetched.get(item.track_id)
+
+        try:
+            if isinstance(raw, Exception):
+                raise raw
+            track = self._require_available(raw, Track, f"Трек {identifier}")
+        except (YandexMusicError, ValueError) as error:
             logger.debug("Не удалось получить трек %s: %s", identifier, type(error).__name__)
             return PlaylistEntry(index, identifier, album_id=album_id, error=error)
         return PlaylistEntry(index, identifier, album_id=album_id, track=track)
 
     def resolve_playlist(self, playlist: Playlist) -> Iterator[PlaylistEntry]:
         """Сохраняет порядок, выбранные альбомы и ошибки отдельных записей."""
-        entries = self._playlist_items(playlist)
+        items = self._playlist_items(playlist)
         index = 0
-        for window in _iter_batches(entries, self.batch_size):
+        for window in _iter_batches(items, self.batch_size):
             missing = [
-                (offset, item)
-                for offset, item in enumerate(window)
-                if not isinstance(item, Track) and item.track is None
+                item for item in window if not isinstance(item, Track) and item.track is None
             ]
-            fetched = self._fetch_missing_batch(missing) if missing else {}
-            for offset, item in enumerate(window):
-                yield self._resolve_entry(index, item, fetched.get(offset))
+            fetched = self._fetch_tracks(missing)
+            for item in window:
+                yield self._make_entry(index, item, fetched)
                 index += 1
