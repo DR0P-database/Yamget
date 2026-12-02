@@ -25,7 +25,7 @@
   - В `resolve_source()` для альбомов не проверяется `track.available` у каждого трека (в отличие от плейлистов), из-за чего недоступные треки попадают в очередь и падают позже с ошибкой API.
   - Решение: проверять треки альбома через `_require_available()` в `resolve_source()` и возвращать `PlaylistEntry(..., error=ResourceError(..., "недоступен"))`.
 
-- [ ] **#6. Дублирование ID3-фреймов `WOAF` и `USLT` при записи тегов** (`music_download/tags.py`)
+- [x] **#6. Дублирование ID3-фреймов `WOAF` и `USLT` при записи тегов** (`music_download/tags.py`)
   - В `_write_mp3()` очищается только `APIC`, но не `WOAF` и `USLT`. Если исходный MP3 уже содержит эти фреймы с другим URL/языком, `mutagen` добавит дубликаты, и `read_track_source()` прочитает первый (старый) `WOAF`.
   - Решение: вызывать `audio.tags.delall("WOAF")` и `audio.tags.delall("USLT")` перед добавлением.
 

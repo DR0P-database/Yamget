@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock, Mock
 
 import pytest
-from mutagen.id3 import ID3
+from mutagen.id3 import ID3, USLT, WOAF
 from yandex_music import Album, Track, TrackPosition
 
 from music_download.models import DownloadContext, DownloadOptions, TrackMetadata
@@ -70,6 +70,26 @@ def test_mp3_jpeg_cover_replaces_previous_apic(tmp_path):
     assert len(apics) == 1
     assert apics[0].mime == "image/jpeg"
     assert apics[0].data == MINIMAL_JPEG
+
+
+def test_mp3_write_replaces_existing_woaf_and_uslt_frames(tmp_path):
+    mp3 = tmp_path / "track.mp3"
+    mp3.write_bytes(MINIMAL_MP3)
+    existing = ID3()
+    existing.add(WOAF(url="https://music.yandex.ru/album/1/track/999"))
+    existing.add(USLT(encoding=3, lang="rus", desc="old", text="Old lyrics"))
+    existing.save(mp3)
+
+    context = DownloadContext(Track(id="123", title="Song"), Album(id=42))
+    write_tags(mp3, context, metadata=TrackMetadata(lyrics="New lyrics"))
+
+    tags = ID3(mp3)
+    woaf_frames = tags.getall("WOAF")
+    uslt_frames = tags.getall("USLT")
+    assert [frame.url for frame in woaf_frames] == ["https://music.yandex.ru/album/42/track/123"]
+    assert [frame.text for frame in uslt_frames] == ["New lyrics"]
+    source = read_track_source(mp3)
+    assert (source.track_id, source.album_id) == ("123", "42")
 
 
 @pytest.mark.parametrize("container, factory", [("m4a", "MP4"), ("flac", "FLAC")])

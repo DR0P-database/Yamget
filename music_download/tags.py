@@ -157,8 +157,10 @@ def _write_mp3(
     for frame, value in frames:
         if value:
             audio.tags.add(frame(encoding=3, text=value))
+    audio.tags.delall("WOAF")
     audio.tags.add(WOAF(url=values.url))
     if metadata.lyrics:
+        audio.tags.delall("USLT")
         audio.tags.add(USLT(encoding=3, text=metadata.lyrics))
     if metadata.cover is not None:
         audio.tags.delall("APIC")
