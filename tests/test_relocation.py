@@ -1,3 +1,4 @@
+import errno
 import os
 import sqlite3
 from unittest.mock import Mock
@@ -138,6 +139,21 @@ def test_cross_device_link_failure_leaves_source_intact(tmp_path, monkeypatch):
             relocate_file(index.find("1", "42"), tmp_path / "new.mp3", index)
     assert source.exists()
     assert not (tmp_path / "new.mp3").exists()
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP, errno.EXDEV])
+def test_unsupported_hardlink_fs_raises_relocation_error_and_cleans_empty_dir(
+    tmp_path, monkeypatch, code
+):
+    source, _ = setup_relocation_file(tmp_path)
+    target = tmp_path / "created/sub/song.mp3"
+    with LibraryIndex(tmp_path) as index:
+        index.scan()
+        monkeypatch.setattr(os, "link", Mock(side_effect=OSError(code, "not supported")))
+        with pytest.raises(RelocationError, match="жёсткие ссылки"):
+            relocate_file(index.find("1", "42"), target, index)
+    assert source.exists()
+    assert not (tmp_path / "created").exists()
 
 
 def test_overwrite_bypasses_relocation(tmp_path):

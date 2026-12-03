@@ -15,7 +15,12 @@ from music_download.engine import Aria2Engine, DownloadProgress
 from music_download.formats import DownloadFormat, get_download_format, select_download_info
 from music_download.index import LibraryIndex
 from music_download.models import DownloadContext, DownloadOptions, DownloadResult, TrackMetadata
-from music_download.paths import ensure_inside, select_target_path
+from music_download.paths import (
+    cleanup_empty_parents,
+    ensure_inside,
+    find_existing_ancestor,
+    select_target_path,
+)
 from music_download.relocation import relocate_file
 from music_download.tags import write_tags
 
@@ -184,9 +189,11 @@ class DownloadService:
         info = select_download_info(infos, audio_format, options.bitrate, track_id=track.id)
         direct_link = self.provider.get_direct_link(info)
 
+        existing_ancestor = find_existing_ancestor(target.parent)
         target.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=target.parent, suffix=".part", delete=False) as handle:
             temporary = Path(handle.name)
+        published = False
         try:
             logger.debug("Скачивание аудио трека %s", track.id)
             self.engine.download(direct_link, temporary, on_progress=on_progress)
@@ -200,9 +207,12 @@ class DownloadService:
             _check_if_cancelled(check_cancelled)
             ensure_inside(directory, target)
             temporary.replace(target)
+            published = True
         finally:
             temporary.unlink(missing_ok=True)
             Path(str(temporary) + ".aria2").unlink(missing_ok=True)
+            if not published:
+                cleanup_empty_parents(target.parent, root=directory, stop_at=existing_ancestor)
 
     def _fetch_metadata(
         self,

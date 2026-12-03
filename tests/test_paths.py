@@ -189,9 +189,25 @@ def test_failed_nested_download_cleans_temporary_files(tmp_path):
     engine = FakeEngine(on_download=fail_download)
     with pytest.raises(OSError, match="transfer failed"):
         DownloadService(YandexProvider(FakeYandexClient()), engine).download(
-            sample_context(), tmp_path, DownloadOptions(path_template="{artist}/{title}")
+            sample_context(), tmp_path, DownloadOptions(path_template="{artist}/{album}/{title}")
         )
-    assert list((tmp_path / "Artist").iterdir()) == []
+    assert not (tmp_path / "Artist").exists()
+
+
+def test_failed_download_preserves_preexisting_empty_directory(tmp_path):
+    existing_dir = tmp_path / "Artist"
+    existing_dir.mkdir()
+
+    def fail_download(url, temporary, on_progress):
+        raise OSError("transfer failed")
+
+    engine = FakeEngine(on_download=fail_download)
+    with pytest.raises(OSError, match="transfer failed"):
+        DownloadService(YandexProvider(FakeYandexClient()), engine).download(
+            sample_context(), tmp_path, DownloadOptions(path_template="{artist}/{album}/{title}")
+        )
+    assert existing_dir.exists()
+    assert not (existing_dir / "Album").exists()
 
 
 def test_options_reuse_validated_template_and_validate_string_template():

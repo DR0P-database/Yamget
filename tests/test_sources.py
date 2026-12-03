@@ -47,6 +47,8 @@ def test_playlist_track_urls():
     legacy = Source.parse("/users/alex/playlists/42/track/123")
     assert legacy == Source(user_id="alex", playlist_id=42, track_id="123")
     assert legacy.kind == "playlist_track"
+    legacy_singular = Source.parse("https://music.yandex.ru/users/alex/playlist/42/track/123")
+    assert legacy_singular == Source(user_id="alex", playlist_id=42, track_id="123")
     assert Source.parse("https://music.yandex.ru/track/123").kind == "track"
 
 
@@ -87,6 +89,9 @@ def test_playlist_domains_and_encoded_owner(domain):
         "https://music.yandex.ru/track/1/extra",
         "https://music.yandex.ru//track/1",
         "https://music.yandex.ru/users//playlists/1",
+        "https://music.yandex.ru/users/alex/playlists/not-a-number",
+        "-123",
+        "bad - key",
     ],
 )
 def test_invalid_sources_are_rejected(value):

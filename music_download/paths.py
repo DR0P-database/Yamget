@@ -74,6 +74,37 @@ def ensure_inside(directory: Path, target: Path) -> None:
         raise ValueError("Путь загрузки выходит за пределы каталога назначения")
 
 
+def find_existing_ancestor(directory: Path) -> Path:
+    """Найти ближайший уже существующий каталог-предок до создания подпапок."""
+    current = directory
+    while not current.exists() and current != current.parent:
+        current = current.parent
+    return current
+
+
+def cleanup_empty_parents(directory: Path, *, root: Path, stop_at: Path) -> None:
+    """Удалить пустые вновь созданные подкаталоги от `directory` вверх до `stop_at`/`root`."""
+    resolved_root = root.resolve()
+    resolved_stop = stop_at.resolve()
+    current = directory
+    while True:
+        try:
+            resolved_current = current.resolve()
+        except OSError:
+            return
+        if (
+            resolved_current == resolved_stop
+            or resolved_current == resolved_root
+            or not resolved_current.is_relative_to(resolved_root)
+        ):
+            return
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent
+
+
 def full_title(item: Track | Album) -> str:
     """Сформировать название трека или альбома с версией в скобках.
 

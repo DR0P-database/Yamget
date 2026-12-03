@@ -74,11 +74,15 @@ class Source:
             case ["playlist" | "playlists", playlist_key, "track", track_id]:
                 return cls(playlist_key=playlist_key, track_id=track_id)
             case ["users", user_id, "playlist" | "playlists", playlist_id]:
-                return cls(user_id=user_id, playlist_id=int(playlist_id))
-            case ["users", user_id, "playlists", playlist_id, "visibility"]:
-                return cls(user_id=user_id, playlist_id=int(playlist_id))
-            case ["users", user_id, "playlists", playlist_id, "track", track_id]:
-                return cls(user_id=user_id, playlist_id=int(playlist_id), track_id=track_id)
+                return cls(user_id=user_id, playlist_id=_parse_playlist_id(playlist_id))
+            case ["users", user_id, "playlist" | "playlists", playlist_id, "visibility"]:
+                return cls(user_id=user_id, playlist_id=_parse_playlist_id(playlist_id))
+            case ["users", user_id, "playlist" | "playlists", playlist_id, "track", track_id]:
+                return cls(
+                    user_id=user_id,
+                    playlist_id=_parse_playlist_id(playlist_id),
+                    track_id=track_id,
+                )
         raise ValueError("Не удалось распознать ссылку на трек, альбом или плейлист")
 
     @classmethod
@@ -89,7 +93,14 @@ class Source:
         if re.fullmatch(r"[0-9]+(?::[0-9]+)?", value):
             track_id, _, album_id = value.partition(":")
             return cls(track_id=track_id, album_id=album_id or None)
-        if "/" not in value and ":" not in value and "-" in value:
+        if (
+            "/" not in value
+            and ":" not in value
+            and "-" in value
+            and not value.startswith("-")
+            and not value.endswith("-")
+            and not any(char.isspace() for char in value)
+        ):
             return cls(playlist_key=value)
         return cls.from_url(value)
 
@@ -112,6 +123,13 @@ class Source:
         ):
             raise ValueError("Укажите HTTPS-ссылку Яндекс Музыки")
         return url
+
+
+def _parse_playlist_id(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError("Некорректный числовой ID плейлиста") from None
 
 
 def positive_id(value: str) -> bool:

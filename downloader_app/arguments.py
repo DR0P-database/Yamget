@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,8 +12,6 @@ from music_download.paths import DEFAULT_TEMPLATE, PathTemplate
 from music_download.sources import Source, positive_id
 
 from .auth import TOKEN_KEY
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -100,7 +97,6 @@ def parse_options(argv: Sequence[str] | None = None) -> tuple[CliOptions, str | 
 
     token = os.environ.get(TOKEN_KEY, "").strip() or None
 
-    logger.debug("Аргументы проверены: тип источника=%s", source.kind)
     return CliOptions(
         source=source,
         output=args.output,

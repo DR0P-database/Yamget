@@ -105,7 +105,13 @@ class CliApp:
         """
         options, token = parse_options(argv)
         configure_logging(options.log_level)
-        logger.debug("CLI запущен: тип источника=%s", options.source.kind)
+        logger.debug(
+            "CLI запущен: тип источника=%s, каталог=%s, битрейт=%s, перезапись=%s",
+            options.source.kind,
+            options.output,
+            options.bitrate,
+            options.overwrite,
+        )
 
         # Загрузка runtime-зависимостей после --help и проверки аргументов.
         from mutagen import MutagenError

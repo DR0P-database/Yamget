@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import sqlite3
@@ -9,9 +10,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from music_download.index import IndexedFile, LibraryIndex
-from music_download.paths import ensure_inside
+from music_download.paths import cleanup_empty_parents, ensure_inside, find_existing_ancestor
 
 logger = logging.getLogger(__name__)
+_UNSUPPORTED_LINK_ERRNOS = frozenset(
+    getattr(errno, name)
+    for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV")
+    if hasattr(errno, name)
+)
 
 
 class RelocationError(OSError):
@@ -80,14 +86,23 @@ def relocate_file(
         raise RelocationError("Исходный файл изменился перед переносом")
     if check_cancelled:
         check_cancelled()
+    existing_ancestor = find_existing_ancestor(target.parent)
     target.parent.mkdir(parents=True, exist_ok=True)
     ensure_inside(index.directory, target)
     if item.path.stat().st_dev != target.parent.stat().st_dev:
+        cleanup_empty_parents(target.parent, root=index.directory, stop_at=existing_ancestor)
         raise RelocationError("Перенос между файловыми системами не поддерживается")
     linked = False
     try:
         logger.info("Перенос: %s → %s", item.path, target)
-        os.link(item.path, target, follow_symlinks=False)
+        try:
+            os.link(item.path, target, follow_symlinks=False)
+        except OSError as error:
+            if error.errno in _UNSUPPORTED_LINK_ERRNOS:
+                raise RelocationError(
+                    "Файловая система не поддерживает жёсткие ссылки для переноса"
+                ) from error
+            raise
         linked = True
         if not item.is_current() or not _same_file(target, item):
             raise RelocationError("Исходный файл изменился во время переноса")
@@ -112,4 +127,5 @@ def relocate_file(
                 raise RelocationError(
                     "Не удалось откатить перенос; проверьте пути из лога"
                 ) from error
+        cleanup_empty_parents(target.parent, root=index.directory, stop_at=existing_ancestor)
         raise
