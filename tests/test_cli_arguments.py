@@ -2,8 +2,9 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from yandex_music.exceptions import UnauthorizedError
 
-from downloader_app.auth import authorize_and_save, load_local_token
+from downloader_app.auth import authorize_and_save, default_env_path, load_local_token
 from downloader_app.main import CliApp, main
 
 
@@ -95,3 +96,85 @@ def test_first_run_saves_token_and_reuses_it_with_environment_override(monkeypat
 
     assert used_tokens == ["saved-token", "saved-token", "override"]
     assert auth_calls == 1
+
+
+def test_default_env_path_uses_xdg_config_home(monkeypatch, tmp_path):
+    monkeypatch.setattr("downloader_app.auth.sys.platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert default_env_path() == tmp_path / "xdg/yamget/.env"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("YANDEX_MUSIC_TOKEN=plain\n", "plain"),
+        ("export\tYANDEX_MUSIC_TOKEN = 'quoted'  # comment\n", "quoted"),
+        ('export YANDEX_MUSIC_TOKEN="double" # note\n', "double"),
+        ("# YANDEX_MUSIC_TOKEN=commented\n", None),
+        ("YANDEX_MUSIC_TOKEN= # empty\n", None),
+        ("YANDEX_MUSIC_TOKEN_OTHER=ignored\n", None),
+    ],
+)
+def test_load_local_token_parses_env_formats(tmp_path, content, expected):
+    env_path = tmp_path / ".env"
+    env_path.write_text(content, encoding="utf-8")
+    assert load_local_token(env_path) == expected
+
+
+def test_authorize_and_save_updates_existing_token_without_duplicates(tmp_path):
+    env_path = tmp_path / "nested/yamget/.env"
+    env_path.parent.mkdir(parents=True)
+    env_path.write_text(
+        "# comment\nYANDEX_MUSIC_TOKEN=old-token\nOTHER_SETTING=value\nexport YANDEX_MUSIC_TOKEN=older\n",
+        encoding="utf-8",
+    )
+
+    token = authorize_and_save(env_path, request_token=lambda on_code: "fresh-token")
+
+    content = env_path.read_text(encoding="utf-8")
+    assert token == "fresh-token"
+    assert load_local_token(env_path) == "fresh-token"
+    assert content.count("YANDEX_MUSIC_TOKEN=") == 1
+    assert "# comment" in content
+    assert "OTHER_SETTING=value" in content
+    if os.name == "posix":
+        assert env_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_cli_falls_back_to_legacy_local_env_when_xdg_missing(monkeypatch, tmp_path):
+    monkeypatch.delenv("YANDEX_MUSIC_TOKEN", raising=False)
+    xdg_env = tmp_path / "config/yamget/.env"
+    legacy_env = tmp_path / "cwd/.env"
+    legacy_env.parent.mkdir(parents=True)
+    legacy_env.write_text("YANDEX_MUSIC_TOKEN=legacy-token\n", encoding="utf-8")
+    seen: list[str] = []
+
+    app = CliApp(
+        env_path=xdg_env,
+        fallback_env_path=legacy_env,
+        is_tty=lambda: False,
+        runner=lambda options, token: seen.append(token) or 0,
+    )
+    assert app.run(["123"]) == 0
+    assert seen == ["legacy-token"]
+
+    authorize_and_save(xdg_env, request_token=lambda on_code: "xdg-token")
+    assert app.run(["123"]) == 0
+    assert seen == ["legacy-token", "xdg-token"]
+
+
+def test_unauthorized_error_logs_actionable_relogin_hint(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("YANDEX_MUSIC_TOKEN", "expired-secret")
+    env_path = tmp_path / "yamget/.env"
+
+    def fail_auth(options, token):
+        raise UnauthorizedError("raw-secret-payload")
+
+    app = CliApp(env_path=env_path, runner=fail_auth)
+    assert app.run(["123"]) == 1
+
+    stderr = capsys.readouterr().err
+    assert "недействителен или истёк" in stderr
+    assert str(env_path) in stderr
+    assert "expired-secret" not in stderr
+    assert "raw-secret-payload" not in stderr

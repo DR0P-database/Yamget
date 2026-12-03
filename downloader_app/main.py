@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .arguments import CliOptions, create_parser, parse_options
-from .auth import TOKEN_KEY, authorize_and_save, load_local_token
+from .auth import TOKEN_KEY, authorize_and_save, default_env_path, load_local_token
 
 logger = logging.getLogger(__name__)
 
@@ -43,24 +43,33 @@ class CliApp:
     def __init__(
         self,
         *,
-        env_path: Path = Path(".env"),
+        env_path: Path | None = None,
+        fallback_env_path: Path | None = None,
         is_tty: Callable[[], bool] | None = None,
         authorize: Callable[[Path], str] = authorize_and_save,
         runner: Callable[[CliOptions, str], int] = _default_runner,
     ):
         """Создать CLI-приложение с настраиваемыми зависимостями.
 
-        :param env_path: Путь к файлу `.env` для чтения и сохранения токена.
-            По умолчанию `.env` в текущем рабочем каталоге.
+        :param env_path: Основной путь к файлу `.env` для чтения и сохранения токена.
+            При `None` используется пользовательский каталог конфигурации (`default_env_path()`).
+        :param fallback_env_path: Запасной `.env` только на чтение (обратная совместимость).
+            При `env_path=None` и `fallback_env_path=None` проверяется локальный `./.env`.
         :param is_tty: Функция проверки интерактивного терминала; если `None`,
-            используется `sys.stdin.isatty`. Нужна, чтобы решать, запускать ли
-            интерактивный вход по коду устройства.
+            используется `sys.stdin.isatty`.
         :param authorize: Функция интерактивной авторизации, сохраняющая токен
             в `env_path` и возвращающая полученный токен.
         :param runner: Функция выполнения загрузки `(options, token) -> exit_code`.
             По умолчанию лениво вызывает `run_download`.
         """
-        self.env_path = env_path
+        if env_path is None:
+            self.env_path = default_env_path()
+            self.fallback_env_path = (
+                fallback_env_path if fallback_env_path is not None else Path(".env")
+            )
+        else:
+            self.env_path = env_path
+            self.fallback_env_path = fallback_env_path
         self.is_tty = is_tty if is_tty is not None else sys.stdin.isatty
         self.authorize = authorize
         self.runner = runner
@@ -76,12 +85,16 @@ class CliApp:
         saved = load_local_token(self.env_path)
         if saved:
             return saved
+        if self.fallback_env_path is not None and self.fallback_env_path != self.env_path:
+            legacy = load_local_token(self.fallback_env_path)
+            if legacy:
+                return legacy
         if not self.is_tty():
             create_parser().error(
                 f"Задайте {TOKEN_KEY} или запустите Yamget в терминале для входа"
             )
         obtained = self.authorize(self.env_path)
-        logger.info("Токен Яндекс Музыки сохранён в %s", self.env_path.name)
+        logger.info("Токен Яндекс Музыки сохранён в %s", self.env_path)
         return obtained
 
     def run(self, argv: Sequence[str] | None = None) -> int:
@@ -96,7 +109,7 @@ class CliApp:
 
         # Загрузка runtime-зависимостей после --help и проверки аргументов.
         from mutagen import MutagenError
-        from yandex_music.exceptions import YandexMusicError
+        from yandex_music.exceptions import UnauthorizedError, YandexMusicError
 
         from .output import describe_error
 
@@ -105,6 +118,14 @@ class CliApp:
             exit_code = self.runner(options, resolved_token)
             logger.info("CLI завершён: код=%d", exit_code)
             return exit_code
+        except UnauthorizedError:
+            logger.error(
+                "Токен Яндекс Музыки недействителен или истёк. "
+                "Удалите %s из %s (или сбросьте переменную окружения) и войдите заново",
+                TOKEN_KEY,
+                self.env_path,
+            )
+            return 1
         except (YandexMusicError, MutagenError, ValueError, OSError, sqlite3.Error) as error:
             logger.error("Загрузка завершилась ошибкой: %s", describe_error(error))
             return 1
