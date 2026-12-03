@@ -23,9 +23,10 @@ from mutagen.id3 import (
 )
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
-from yandex_music import Album, Track
+from yandex_music import Album
 
 from music_download.models import DownloadContext, DownloadOptions, TrackMetadata
+from music_download.paths import full_title
 from music_download.sources import Source
 
 logger = logging.getLogger(__name__)
@@ -62,16 +63,6 @@ def read_track_id(path: Path) -> str | None:
     """Прочитать ID трека из WOAF; отсутствие подходящей ссылки обозначается None."""
     source = read_track_source(path)
     return source.track_id if source is not None else None
-
-
-def full_title(item: Track | Album) -> str:
-    """Сформировать название с версией в скобках.
-
-    :param item: Библиотечная модель трека или альбома.
-    :returns: Название с версией, если она указана; иначе только название.
-    """
-    title = item.title or ""
-    return f"{title} ({item.version})" if item.version else title
 
 
 @dataclass(frozen=True)

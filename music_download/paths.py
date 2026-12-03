@@ -10,6 +10,8 @@ from string import Formatter
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from yandex_music import Album, Track
+
     from music_download.models import DownloadContext
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,19 @@ def ensure_inside(directory: Path, target: Path) -> None:
         raise ValueError("Путь загрузки выходит за пределы каталога назначения")
 
 
+def full_title(item: Track | Album) -> str:
+    """Сформировать название трека или альбома с версией в скобках.
+
+    :param item: Библиотечная модель трека или альбома.
+    :returns: Название с версией, если она указана; иначе только название.
+    """
+    title = item.title or ""
+    version = item.version or ""
+    if title and version:
+        return f"{title} ({version})"
+    return title or version
+
+
 def build_target_path(directory: Path, context: DownloadContext, template: PathTemplate) -> Path:
     """Подставить метаданные в проверенный шаблон без добавления расширения.
 
@@ -85,8 +100,8 @@ def build_target_path(directory: Path, context: DownloadContext, template: PathT
         "artist": safe_name(artists[0].name or "", "Unknown artist")
         if artists
         else "Unknown artist",
-        "album": safe_name(album.title or "", "Unknown album"),
-        "title": safe_name(track.title or ""),
+        "album": safe_name(full_title(album), "Unknown album"),
+        "title": safe_name(full_title(track)),
         "track_id": safe_name(str(track.id or "")),
         "album_id": safe_name(str(album.id or ""), "unknown"),
         "track_number": position.index or 0 if position else 0,

@@ -40,7 +40,7 @@
 
 - [x] **#9. `describe_error()` скрывает санитизированные тексты ошибок и отбрасывается `errorCode` aria2** (`downloader_app/output.py`, `music_download/engine.py`)
   - `Aria2Error` теперь выводит свой санитизированный текст в `describe_error()`, а `errorCode` из `tellStatus` сохраняется в `DownloadProgress.error_code` / `Aria2Error.error_code` и логируется (произвольные `ValueError`/`OSError` по-прежнему скрыты ради безопасности, `stderr=DEVNULL` оставлен для защиты от deadlock буфера).
-- [ ] **#10. Несогласованность `version` трека/альбома в путях и тегах** (`music_download/paths.py`, `music_download/tags.py`)
+- [x] **#10. Несогласованность `version` трека/альбома в путях и тегах** (`music_download/paths.py`, `music_download/tags.py`)
   - В тегах используется `full_title()` (с `(version)`), а в шаблонах путей — голые `track.title` / `album.title`.
 - [ ] **#11. Хранение токена в `./.env` (текущий рабочий каталог) и накопление дубликатов** (`downloader_app/main.py`, `downloader_app/auth.py`)
   - Перенести хранение конфигурации/токена в пользовательский каталог (XDG / `platformdirs`, в идеале системный keyring), не накапливать дубли строк при повторной авторизации и давать понятную подсказку при протухшем токене (`UnauthorizedError`).

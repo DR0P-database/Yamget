@@ -27,6 +27,22 @@ def test_default_path_preserves_flat_layout(tmp_path):
     assert build_target_path(tmp_path, sample_context(), PathTemplate("{title}")) == tmp_path / "Song"
 
 
+def test_track_and_album_versions_are_included_in_paths(tmp_path):
+    album = make_album(42, title="Album", version="Deluxe")
+    remix = make_track("123", title="Song", artist="Artist", albums=[album], version="Remix")
+    original = make_track("124", title="Song", artist="Artist", albums=[album])
+
+    remix_path = build_target_path(
+        tmp_path, DownloadContext(remix, album), PathTemplate("{album}/{title}")
+    )
+    original_path = build_target_path(
+        tmp_path, DownloadContext(original, album), PathTemplate("{album}/{title}")
+    )
+
+    assert remix_path.relative_to(tmp_path) == Path("Album (Deluxe)/Song (Remix)")
+    assert original_path.relative_to(tmp_path) == Path("Album (Deluxe)/Song")
+
+
 def test_metadata_and_number_formatting(tmp_path):
     target = build_target_path(
         tmp_path,
