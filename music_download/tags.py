@@ -117,15 +117,23 @@ def _tag_values(context: DownloadContext) -> _TagValues:
     )
 
 
-def _cover_mime(cover: bytes | None) -> str | None:
-    """Распознать JPEG/PNG или отклонить неизвестный формат обложки."""
-    if cover is None:
-        return None
+def detect_cover_mime(cover: bytes) -> str | None:
+    """Определить MIME-тип поддерживаемой обложки (JPEG/PNG) или вернуть `None`."""
     if cover.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if cover.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
-    raise ValueError("Обложка должна быть JPEG или PNG")
+    return None
+
+
+def _cover_mime(cover: bytes | None) -> str | None:
+    """Распознать JPEG/PNG или отклонить неизвестный формат обложки."""
+    if cover is None:
+        return None
+    mime = detect_cover_mime(cover)
+    if mime is None:
+        raise ValueError("Обложка должна быть JPEG или PNG")
+    return mime
 
 
 def _write_mp3(

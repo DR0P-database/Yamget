@@ -113,6 +113,26 @@ def test_cover_error_does_not_abort_download_or_lyrics(tmp_path, caplog):
     assert "secret-url" not in caplog.text
 
 
+def test_invalid_cover_format_is_omitted_without_aborting_download(tmp_path, caplog):
+    item = make_track(
+        "1",
+        title="Track",
+        artist=None,
+        cover_uri="cover",
+        cover_bytes=b"RIFF\x00\x00\x00\x00WEBPinvalid",
+        lyrics="Lyrics",
+    )
+    service, _ = make_service()
+
+    result = service.download(DownloadContext.from_track(item), tmp_path)
+
+    tags = ID3(result.path)
+    assert tags.getall("APIC") == []
+    assert tags.getall("USLT")[0].text == "Lyrics"
+    assert "обложка пропущена" in caplog.text
+    assert "RIFF" not in caplog.text
+
+
 def test_lyrics_error_does_not_abort_download_or_cover(tmp_path, caplog):
     item = make_track(
         "1",

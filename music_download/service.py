@@ -22,7 +22,7 @@ from music_download.paths import (
     select_target_path,
 )
 from music_download.relocation import relocate_file
-from music_download.tags import write_tags
+from music_download.tags import detect_cover_mime, write_tags
 
 logger = logging.getLogger(__name__)
 _DEFAULT_OPTIONS = DownloadOptions()
@@ -221,6 +221,9 @@ class DownloadService:
     ) -> TrackMetadata:
         """Получить обложку и текст песни через провайдер без срыва загрузки при ошибке."""
         cover = _safe_fetch("обложку", track.id, lambda: self.provider.download_cover(track))
+        if cover is not None and detect_cover_mime(cover) is None:
+            logger.warning("Неподдерживаемый формат обложки трека %s, обложка пропущена", track.id)
+            cover = None
         _check_if_cancelled(check_cancelled)
         lyrics = _safe_fetch("текст", track.id, lambda: self.provider.fetch_lyrics(track))
         return TrackMetadata(cover=cover, lyrics=lyrics)
